@@ -32,6 +32,7 @@ const char* kControlsHelp =
     "Ctrl+O: open a cartridge or .asm file    Ctrl+1..8: open a recent one\n"
     "Ctrl+R: reset\n"
     "F12: save the screen as a PNG next to the cartridge\n"
+    "File > Save tiles as PNG: the tile graphics as a picture for .incpng\n"
     "The open cartridge reloads by itself when its file changes.\n"
     "An open .asm file is rebuilt when it or a file it includes\n"
     "changes; errors are listed in View > Build errors.\n"
@@ -476,6 +477,38 @@ void App::saveScreenshot() {
     std::fprintf(stderr, "cobble: %s\n", messageDetail_.c_str());
 }
 
+// The 256 tiles in tile RAM as one 128x128 picture next to the cartridge, in the default palette's
+// colours, ready for the assembler's .incpng.
+void App::saveTiles() {
+    messageIsError_ = true;
+    if (!machine_.hasCartridge()) {
+        message_ = "No cartridge, so no tiles to save";
+        messageDetail_.clear();
+        return;
+    }
+    bool empty = true;
+    for (uint16_t a = 0xC000; a < 0xE000 && empty; ++a) empty = machine_.peek(a) == 0;
+    if (empty) {
+        message_ = "Tile RAM is empty, so there is nothing to save yet";
+        messageDetail_ = "The game has not copied any tiles into tile RAM ($C000-$DFFF). It does that as it starts: "
+                         "let it run for a moment (F5 if paused) and try again.";
+        return;
+    }
+    const std::vector<uint32_t> sheet = tileSheet([this](uint16_t a) { return machine_.peek(a); });
+    const std::string path = nextTilesPath(cartPath_, std::time(nullptr));
+    std::string error;
+    if (writePng(path, sheet.data(), kTileSheetWidth, kTileSheetHeight, error)) {
+        message_ = "Saved " + std::filesystem::path(path).filename().string();
+        messageDetail_ = "The 256 tiles in tile RAM, 16 to a row, saved as " + path +
+                         "\nInclude it in a program with .incpng \"" + std::filesystem::path(path).filename().string() + "\".";
+        messageIsError_ = false;
+    } else {
+        message_ = "Could not save tiles: " + error;
+        messageDetail_ = "Could not write " + path + ":\n" + error;
+    }
+    std::fprintf(stderr, "cobble: %s\n", messageDetail_.c_str());
+}
+
 void App::reset() {
     if (!machine_.hasCartridge()) return;
     machine_.reset();
@@ -548,6 +581,7 @@ void App::drawMenuBar() {
         const std::string& reloadPath = source_.active() ? source_.path() : cartPath_;
         if (ImGui::MenuItem("Reload", nullptr, false, !reloadPath.empty())) openCartridge(std::string(reloadPath));
         if (ImGui::MenuItem("Save screenshot", "F12", false, cart)) saveScreenshot();
+        if (ImGui::MenuItem("Save tiles as PNG", nullptr, false, cart)) saveTiles();
         if (ImGui::MenuItem("Eject", nullptr, false, cart || source_.active())) {
             machine_.ejectCartridge();
             watcher_.stop();

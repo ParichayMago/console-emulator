@@ -49,6 +49,7 @@ private:
     void setPaused(bool paused);
     void reloadChangedCartridge();
     void saveScreenshot();
+    void saveTiles();
     void reset();
     void setWindowScale(int scale);
 

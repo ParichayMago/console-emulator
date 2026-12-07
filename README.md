@@ -75,6 +75,13 @@ folder as the cartridge, named after it and the time, e.g. `testpic-2026-12-07-1
 status bar shows the name. To get a bigger picture for sharing, scale it up with nearest-neighbour
 in an image editor so the pixels stay sharp.
 
+**File > Save tiles as PNG** saves the 256 tiles in tile RAM as one 128x128 picture, 16 to a row (tile 0
+at the top left), next to the cartridge as `<name>-tiles-<date>-<time>.png`, so earlier files, and any art
+you have edited, are never overwritten. The pixels use the default palette's colours whatever palette
+the game has set, so the file can be edited and included again with `.incpng` (see below); it holds
+the tiles of the moment you saved, so let the game draw its screen first. This is the way to start
+from the art an existing game already has.
+
 For a `.cob` file the emulator watches the cartridge file itself. When you rebuild it, the new version is loaded and
 started from reset by itself, and the status bar says `Reloaded <file> at <time>`. If the new file
 can't be loaded (for example, the build failed half-way), the previous version keeps running, the

@@ -203,6 +203,11 @@ game.asm:212: art/tiles.png: pixel (13, 7) in tile 1 is #123456, which is not on
 16 colours; the closest is #112244 (colour 11) (and 2 more pixels are wrong too)
 ```
 
+To start from the art of an existing cartridge, open it in the emulator and use **File > Save tiles as
+PNG**: that writes the 256 tiles in tile RAM as a 128x128 picture (16 tiles to a row, tile 0 at the top
+left, unused tiles black) in exactly the colours `.incpng` accepts, so after editing it
+`.incpng "game-tiles.png"` gives back all 256 tiles, numbered as before.
+
 The tiles still take their place in the program, so the addresses after them do not move while you
 fix the picture. The emulator watches the PNG like any `.include` or `.incbin` file: save it and the
 game is built again.

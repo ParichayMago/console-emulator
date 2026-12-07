@@ -11,6 +11,7 @@
 
 #include "helpers.h"
 #include "live_source.h"
+#include "screenshot.h"
 
 namespace fs = std::filesystem;
 
@@ -254,4 +255,59 @@ TEST_CASE("saving the PNG rebuilds the game, and a wrong colour is listed like a
     CHECK(s.lastBuildSucceeded());
     CHECK(s.cartridge().rom.size() == 7 + 64);
     CHECK(s.cartridge().rom[7] == 0x55);
+}
+
+TEST_CASE("tile pictures are named after the cartridge and never overwrite earlier ones") {
+    TempDir t;
+    std::tm tm{};
+    tm.tm_year = 2026 - 1900;
+    tm.tm_mon = 11;
+    tm.tm_mday = 7;
+    tm.tm_hour = 13;
+    tm.tm_min = 6;
+    tm.tm_sec = 27;
+    tm.tm_isdst = -1;
+    const std::time_t when = std::mktime(&tm);
+    const std::string cart = t.path("orchard.asm");
+    CHECK(nextTilesPath(cart, when) == t.path("orchard-tiles-2026-12-07-130627.png"));
+    t.writeFile("orchard-tiles-2026-12-07-130627.png", "edited by a friend");
+    CHECK(nextTilesPath(cart, when) == t.path("orchard-tiles-2026-12-07-130627-2.png"));
+    CHECK(nextScreenshotPath(cart, when) == t.path("orchard-2026-12-07-130627.png"));
+}
+
+TEST_CASE("the tiles of a running game saved as a picture go straight back in through .incpng") {
+    const cobble::AsmResult game = cobble::assembleFile(COBBLE_SOURCE_DIR "/carts/orchard/orchard.asm");
+    REQUIRE(game.ok);
+    auto m = test::machineFromRom(game.rom);
+    for (int i = 0; i < 5; ++i) m->runFrame();
+    const auto peek = [&](uint16_t a) { return m->peek(a); };
+
+    const std::vector<uint32_t> sheet = tileSheet(peek);
+    REQUIRE(sheet.size() == 128 * 128);
+    // tile 1 (sky) is the second tile of the first row; the letter A is tile 65: column 1, row 4
+    CHECK(sheet[size_t(0 * 128 + 8)] == test::paletteColour(9));
+    bool white = false;
+    for (int y = 32; y < 40; ++y) {
+        for (int x = 8; x < 16; ++x) white |= sheet[size_t(y * 128 + x)] == test::paletteColour(1);
+    }
+    CHECK(white);
+
+    TempDir t;
+    std::string error;
+    REQUIRE(writePng(t.path("tiles.png"), sheet.data(), 128, 128, error));
+    t.writeFile("a.asm", ".incpng \"tiles.png\"\n");
+    const cobble::AsmResult back = cobble::assembleFile(t.path("a.asm"));
+    INFO(test::joinErrors(back));
+    REQUIRE(back.ok);
+    REQUIRE(back.rom.size() == 8192);
+    for (int i = 0; i < 8192; ++i) {
+        if (back.rom[size_t(i)] != m->peek(uint16_t(0xC000 + i))) {
+            FAIL("byte " << i << " differs: " << int(back.rom[size_t(i)]) << " instead of " << int(m->peek(uint16_t(0xC000 + i))));
+        }
+    }
+
+    SUBCASE("a palette the game has changed does not matter") {
+        for (int i = 0; i < 32; ++i) m->write(uint16_t(0xE500 + i), uint8_t(i * 7));
+        CHECK(tileSheet(peek) == sheet);
+    }
 }
