@@ -139,6 +139,8 @@ rule faults (section 1.5), like a reserved opcode.
   than the second, counting the incoming borrow for `SBC`); `V` = signed overflow; `Z`, `N` from the result.
   `NEG r` behaves as `0 − r`.
 * `AND`, `OR`, `XOR`, `NOT`, `SWAP`: `Z`, `N` from the result; `C` and `V` unchanged.
+* `TST`: `Z`, `N` from `rd` & the second operand, exactly as `AND` sets them; `C` and `V` unchanged, and
+  the register is not written. `TST r0, #$04` followed by `BNZ` branches when bit 2 of `r0` is set.
 * `INC`, `DEC`: `Z`, `N` from the result; `V` = 1 when the result is `$80` (INC) or `$7F` (DEC), else 0; `C` unchanged.
 * `SHL`, `SHR`, `ASR`, `ROL`, `ROR`: `C` = the bit shifted out; `Z`, `N` from the result; `V` unchanged.
 * `INCW`, `DECW`: `Z` = 1 if the 16-bit result is zero, else 0; other flags unchanged.
@@ -239,6 +241,8 @@ The assembler also accepts `BEQ` (= `BZ`), `BNE` (= `BNZ`), `BLO` (= `BC`) and `
 | `$B0+r` |                   | `NOT r`           | 1   | 1   | `r` = ~`r` |
 | `$B8+r` |                   | `NEG r`           | 1   | 1   | `r` = 0 − `r` |
 | `$C0+r` |                   | `SWAP r`          | 1   | 1   | Exchange the high and low nibbles of `r` |
+| `$C8`  | `regs` (rd, rs)    | `TST rd, rs`      | 2   | 2   | Flags of `rd` & `rs` as `AND` sets them; `rd` unchanged |
+| `$C9`  | `regs` (rd, 0), `imm8` | `TST rd, #imm8`   | 3   | 3   | Flags of `rd` & `imm8` as `AND` sets them; `rd` unchanged |
 
 #### Data movement
 
@@ -263,9 +267,9 @@ The assembler also accepts `BEQ` (= `BZ`), `BNE` (= `BNZ`), `BLO` (= `BC`) and `
 | `$60+r` | `a16`             | `ST [a16], r`       | 3   | 4   | memory[`a16`] = `r` |
 | `$78+r` |                   | `PUSH r`            | 1   | 2   | Push `r` |
 | `$80+r` |                   | `POP r`             | 1   | 2   | Pop into `r` |
-| `$C8`–`$FF` |              | *reserved*          |     |     | |
+| `$CA`–`$FF` |              | *reserved*          |     |     | |
 
-Opcodes not listed above (`$C8`–`$FF`) are reserved.
+Opcodes not listed above (`$CA`–`$FF`) are reserved.
 
 #### Opcode map at a glance
 
@@ -283,7 +287,7 @@ Opcodes not listed above (`$C8`–`$FF`) are reserved.
 9x   SHR r0…r7                               ASR r0…r7
 Ax   ROL r0…r7                               ROR r0…r7
 Bx   NOT r0…r7                               NEG r0…r7
-Cx   SWAP r0…r7                              -
+Cx   SWAP r0…r7                              TST   TST#  -
 Dx-Fx  reserved
 ```
 

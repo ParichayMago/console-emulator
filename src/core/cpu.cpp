@@ -67,7 +67,7 @@ uint8_t Cpu::sub(uint8_t a, uint8_t b, bool borrowIn) {
     return res;
 }
 
-// op: 0 ADD, 1 ADC, 2 SUB, 3 SBC, 4 AND, 5 OR, 6 XOR, 7 CMP
+// op: 0 ADD, 1 ADC, 2 SUB, 3 SBC, 4 AND, 5 OR, 6 XOR, 7 CMP, 8 TST (AND that keeps the register)
 void Cpu::alu(int op, int rd, uint8_t value) {
     uint8_t& d = r[rd];
     switch (op) {
@@ -79,6 +79,7 @@ void Cpu::alu(int op, int rd, uint8_t value) {
         case 5: d |= value; setZN(d); break;
         case 6: d ^= value; setZN(d); break;
         case 7: sub(d, value, false); break;
+        case 8: setZN(uint8_t(d & value)); break;
     }
 }
 
@@ -154,6 +155,22 @@ int Cpu::step(Bus& bus) {
         const int d = regs >> 4;
         if (d > 7 || (regs & 15) != 0) { fault(at, op); return cycles_; }
         alu(op - 0x28, d, imm);
+        return cycles_;
+    }
+
+    if (op == 0xC8) {
+        const uint8_t regs = fetch(bus);
+        const int d = regs >> 4, s = regs & 15;
+        if (d > 7 || s > 7) { fault(at, op); return cycles_; }
+        alu(8, d, r[s]);
+        return cycles_;
+    }
+    if (op == 0xC9) {
+        const uint8_t regs = fetch(bus);
+        const uint8_t imm = fetch(bus);
+        const int d = regs >> 4;
+        if (d > 7 || (regs & 15) != 0) { fault(at, op); return cycles_; }
+        alu(8, d, imm);
         return cycles_;
     }
 

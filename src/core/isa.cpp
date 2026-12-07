@@ -83,6 +83,8 @@ const std::vector<InstrDef>& instructionSet() {
         {"NOT", Enc::OpReg, 0xB0},
         {"NEG", Enc::OpReg, 0xB8},
         {"SWAP", Enc::OpReg, 0xC0},
+        {"TST", Enc::Regs, 0xC8},
+        {"TST", Enc::RegsImm8, 0xC9},
     };
     return defs;
 }

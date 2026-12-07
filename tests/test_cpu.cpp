@@ -125,6 +125,48 @@ TEST_CASE("logic operations keep C and V") {
     CHECK(m->cpu.flag(Cpu::V));
 }
 
+TEST_CASE("TST sets the flags of AND and leaves the register alone") {
+    const std::vector<std::vector<uint8_t>> preludes = {
+        {0x06},                    // SEC
+        {0x07},                    // CLC
+        {0x47, 0x7F, 0x6F},        // LD r7,#$7F; INC r7: V = 1
+        {0x06, 0x47, 0x7F, 0x6F},  // both
+    };
+    const uint8_t values[] = {0x00, 0x01, 0x04, 0x7F, 0x80, 0xAA, 0xF0, 0xFF};
+    for (const auto& prelude : preludes) {
+        for (uint8_t a : values) {
+            for (uint8_t b : values) {
+                INFO("a=" << int(a) << " b=" << int(b));
+                auto withOps = [&](std::vector<uint8_t> ops) {
+                    std::vector<uint8_t> code = prelude;
+                    code.insert(code.end(), {0x40, a, 0x41, b});
+                    code.insert(code.end(), ops.begin(), ops.end());
+                    return run(code);
+                };
+                const auto viaAnd = withOps({0x24, 0x01});     // AND r0, r1
+                const auto viaAndImm = withOps({0x2C, 0x00, b});  // AND r0, #b
+                const auto reg = withOps({0xC8, 0x01});        // TST r0, r1
+                const auto imm = withOps({0xC9, 0x00, b});     // TST r0, #b
+                CHECK(reg->cpu.f == viaAnd->cpu.f);
+                CHECK(imm->cpu.f == viaAndImm->cpu.f);
+                CHECK(reg->cpu.r[0] == a);
+                CHECK(reg->cpu.r[1] == b);
+                CHECK(imm->cpu.r[0] == a);
+                CHECK(viaAnd->cpu.r[0] == (a & b));
+            }
+        }
+    }
+}
+
+TEST_CASE("TST then a branch tests a bit without destroying the register") {
+    // LD r0,#5; TST r0,#4; BZ +2; LD r1,#1; TST r0,#2; BZ +2; LD r2,#1
+    auto m = run({0x40, 0x05, 0xC9, 0x00, 0x04, 0x11, 0x02, 0x41, 0x01,
+                  0xC9, 0x00, 0x02, 0x11, 0x02, 0x42, 0x01});
+    CHECK(m->cpu.r[0] == 0x05);
+    CHECK(m->cpu.r[1] == 1);  // bit 2 is set: BZ not taken
+    CHECK(m->cpu.r[2] == 0);  // bit 1 is clear: BZ taken, skipping the load
+}
+
 TEST_CASE("INC and DEC set V at the signed boundary and keep C") {
     auto m = run({0x06, 0x40, 0x7F, 0x68});  // SEC; LD r0,#$7F; INC r0
     CHECK(m->cpu.r[0] == 0x80);
@@ -319,6 +361,8 @@ TEST_CASE("cycle counts follow the bus-access rule") {
     CHECK(cyclesOf({0x32, 0x0C, 0x05}) == 4);        // ST [wP+off],r
     CHECK(cyclesOf({0x34, 0x00, 0x01, 0x00}) == 4);  // ADDW wP,#imm16
     CHECK(cyclesOf({0x28, 0x00, 0x01}) == 3);        // ADD r,#imm
+    CHECK(cyclesOf({0xC8, 0x01}) == 2);              // TST r,r
+    CHECK(cyclesOf({0xC9, 0x00, 0x01}) == 3);        // TST r,#imm
     CHECK(cyclesOf({0x4C}) == 1);                    // INCW
     CHECK(cyclesOf({0x02}) == 4);                    // RET
     CHECK(cyclesOf({0x03}) == 5);                    // RETI
@@ -328,7 +372,7 @@ TEST_CASE("cycle counts follow the bus-access rule") {
 }
 
 TEST_CASE("reserved opcodes and bad operand bytes fault") {
-    for (uint8_t op : {0x0E, 0x0F, 0x1F, 0x39, 0x3F, 0x54, 0x57, 0xC8, 0xD0, 0xFF}) {
+    for (uint8_t op : {0x0E, 0x0F, 0x1F, 0x39, 0x3F, 0x54, 0x57, 0xCA, 0xD0, 0xFF}) {
         auto m = machineFromRom(romWithCode({op}));
         m->cpu.step(*m);
         INFO("opcode " << int(op));
@@ -339,6 +383,10 @@ TEST_CASE("reserved opcodes and bad operand bytes fault") {
     for (const auto& code : std::vector<std::vector<uint8_t>>{
              {0x20, 0x80},              // ADD r8, r0
              {0x28, 0x01, 0x05},        // ADD imm with a non-zero unused nibble
+             {0xC8, 0x08},              // TST r0, r8
+             {0xC8, 0x80},              // TST r8, r0
+             {0xC9, 0x01, 0x05},        // TST imm with a non-zero unused nibble
+             {0xC9, 0x80, 0x05},        // TST r8, #5
              {0x0A, 0x04},              // JMP w4
              {0x31, 0x80},              // LD r8, [w0]
              {0x35, 0x40},              // MOVW w4, w0

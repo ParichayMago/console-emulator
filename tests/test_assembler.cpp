@@ -58,6 +58,9 @@ TEST_CASE("encodings match the opcode table") {
     CHECK(bytesOf("INC r7") == V{0x6F});
     CHECK(bytesOf("POP r0") == V{0x80});
     CHECK(bytesOf("SWAP r7") == V{0xC7});
+    CHECK(bytesOf("TST r3, r0") == V{0xC8, 0x30});
+    CHECK(bytesOf("TST r3, #4") == V{0xC9, 0x30, 0x04});
+    CHECK(bytesOf("tst r7, #-1") == V{0xC9, 0x70, 0xFF});
 }
 
 TEST_CASE("disassembling and reassembling every opcode gives the same bytes") {
@@ -65,7 +68,7 @@ TEST_CASE("disassembling and reassembling every opcode gives the same bytes") {
         // Valid operand bytes for whatever the opcode needs.
         std::vector<uint8_t> code = {uint8_t(op), 0x21, 0x07, 0x12};
         if (op == 0x0A || op == 0x0B || op == 0x34 || op == 0x36 || op == 0x37) code[1] = 0x02;
-        if (op >= 0x28 && op <= 0x2F) code[1] = 0x50;
+        if ((op >= 0x28 && op <= 0x2F) || op == 0xC9) code[1] = 0x50;
         if (op == 0x31 || op == 0x32) code[1] = 0x6D;  // r6, [w1+off]
         if (op == 0x33) code[1] = 0x41;               // r4, w1
         const uint16_t at = 0x0100;
