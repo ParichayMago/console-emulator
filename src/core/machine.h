@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -64,6 +65,13 @@ extern const std::array<uint16_t, 16> kDefaultPalette;
 // Converts a $0RGB palette value to 0xAARRGGBB.
 uint32_t paletteToArgb(uint16_t rgb12);
 
+// A write that changed a watched address.
+struct WatchHit {
+    uint16_t addr = 0;
+    uint8_t oldValue = 0, newValue = 0;
+    uint16_t pc = 0;  // the instruction that wrote (the CPU is now past it)
+};
+
 class Machine : public Bus {
 public:
     Machine();
@@ -77,13 +85,21 @@ public:
     void reset();
 
     // Runs until the next frame is complete (the start of vertical blank) and returns true. If an
-    // instruction at a breakpoint is about to execute, stops before it and returns false; the frame
-    // is then unfinished, and the next runFrame carries on with it.
+    // instruction at a breakpoint is about to execute, stops before it and returns false; so does an
+    // instruction that has just changed a watched address (see watchHit()). The frame is then
+    // unfinished, and the next runFrame carries on with it.
     bool runFrame();
 
     // The addresses runFrame stops at. They survive reset() and cartridge changes.
     void setBreakpoints(std::vector<uint16_t> addresses) { breakpoints_ = std::move(addresses); }
     const std::vector<uint16_t>& breakpoints() const { return breakpoints_; }
+    // The addresses runFrame stops after a write that changes their value, whoever wrote: the CPU or
+    // a DMA transfer it started. Writes that leave the value as it was, and writes to ROM, do not count.
+    void setWatchpoints(std::vector<uint16_t> addresses) { watchpoints_ = std::move(addresses); }
+    const std::vector<uint16_t>& watchpoints() const { return watchpoints_; }
+    // The first watched change made by the last instruction run (stepInstruction or runFrame), if any.
+    const std::optional<WatchHit>& watchHit() const { return watchHit_; }
+
     // The next runFrame does not stop at a breakpoint at the current PC (for resuming from one). Any
     // instruction executed, or a reset, ends this.
     void stepOverBreakpoint() { skipBreakpointAt_ = cpu.pc; }
@@ -118,6 +134,7 @@ public:
 
 private:
     bool atBreakpoint() const;
+    void store(uint16_t addr, uint8_t value);
     void tick(int cycles);
     void startLine();
     void renderLine(int y);
@@ -141,6 +158,9 @@ private:
     std::string debugOut_;
     std::vector<uint16_t> breakpoints_;
     int skipBreakpointAt_ = -1;
+    std::vector<uint16_t> watchpoints_;
+    std::optional<WatchHit> watchHit_;
+    uint16_t instructionPc_ = 0;
 
     int line_ = 0;
     int lineCycle_ = 0;

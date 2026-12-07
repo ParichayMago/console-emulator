@@ -42,7 +42,10 @@ private:
     void emulate(double seconds);
     bool runOneFrame();
     void stepFrame();
-    void onBreakpointHit();
+    void syncBreakpoints();
+    void stepOne();
+    void onStop();
+    void noteWatchHit();
     const SymbolTable* runningSymbols() const;
     void collectDebugOutput();
     bool loadCartridge(const std::string& path, std::string* errorOut = nullptr);
@@ -131,6 +134,7 @@ private:
     Breakpoints breakpoints_;
     char breakpointInput_[96] = "";
     std::string breakpointError_;
+    std::string watchLine_[2];  // the last write that stopped the game: what changed, and what wrote it
     LiveSource source_;    // the open .asm file, rebuilt automatically when it or an include changes
     std::string lastGoodBuildTime_;  // "HH:MM:SS" of the build now running, for the Build errors panel
     bool buildFailed_ = false;           // the last build of the open source had errors

@@ -31,11 +31,12 @@ public:
     // Labels at exactly this address, ordinary ones first; empty if there are none.
     std::vector<std::string> labelsAt(uint16_t addr) const;
 
-    // The address of the label with exactly this name (local labels as "routine@name").
+    // The address of the label with exactly this name (local labels as "routine@name"), or the value of
+    // a constant of the source that is an address in video memory or I/O ($C000 and up, like "PAD").
     std::optional<uint16_t> addressOf(const std::string& label) const;
 
 private:
-    std::map<std::string, uint16_t> byName_;                  // labels by name
+    std::map<std::string, uint16_t> byName_;                  // labels and those constants, by name
     std::map<uint16_t, std::vector<std::string>> labels_;     // by address
     std::map<uint16_t, std::vector<std::string>> constants_;  // non-labels with values from $C000 up
 };

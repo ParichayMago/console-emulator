@@ -25,7 +25,10 @@ SymbolTable::SymbolTable(const std::map<std::string, int64_t>& symbols, const st
             labels_[uint16_t(value)].push_back(name);
             byName_[name] = uint16_t(value);
         }
-        else if (value >= 0xC000) constants_[uint16_t(value)].push_back(name);
+        else if (value >= 0xC000) {
+            constants_[uint16_t(value)].push_back(name);
+            byName_[name] = uint16_t(value);
+        }
     }
     for (auto& entry : labels_) sortNames(entry.second);
     for (auto& entry : constants_) sortNames(entry.second);

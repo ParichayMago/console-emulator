@@ -423,3 +423,18 @@ TEST_CASE("orchard: a breakpoint on spawn_apple stops once per frame while playi
     }
     CHECK(g.m->framesCompleted() == firstFrame + 20);
 }
+
+TEST_CASE("orchard: a write watch on state stops on the instruction that starts the game, with both values") {
+    Orchard g;
+    g.frames(5);
+    g.m->setWatchpoints({g.sym("state")});
+    g.m->setPad(cobble::kPadStart);
+    bool stopped = false;
+    for (int i = 0; i < 10 && !stopped; ++i) stopped = !g.m->runFrame();
+    REQUIRE(stopped);
+    REQUIRE(g.m->watchHit().has_value());
+    CHECK(g.m->watchHit()->addr == g.sym("state"));
+    CHECK(g.m->watchHit()->oldValue == 0);
+    CHECK(g.m->watchHit()->newValue == 1);
+    CHECK(g.var("state") == 1);
+}

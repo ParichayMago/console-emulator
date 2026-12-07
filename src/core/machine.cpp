@@ -1,5 +1,7 @@
 #include "machine.h"
 
+#include <algorithm>
+
 namespace cobble {
 
 const std::array<uint16_t, 16> kDefaultPalette = {
@@ -53,6 +55,7 @@ void Machine::reset() {
     framesCompleted_ = 0;
     frameDone_ = false;
     skipBreakpointAt_ = -1;
+    watchHit_.reset();
     frame_.fill(paletteToArgb(kDefaultPalette[0]));
     cpu.reset(*this);
     startLine();
@@ -73,12 +76,15 @@ bool Machine::runFrame() {
     while (!frameDone_) {
         if (atBreakpoint()) return false;
         stepInstruction();
+        if (watchHit_) return false;
     }
     return true;
 }
 
 int Machine::stepInstruction() {
     skipBreakpointAt_ = -1;
+    watchHit_.reset();
+    instructionPc_ = cpu.pc;
     int cycles;
     if (cpu.faulted || cpu.halted) {
         cycles = kCyclesPerLine - lineCycle_;
@@ -201,6 +207,17 @@ uint8_t Machine::peek(uint16_t addr) const {
 }
 
 void Machine::write(uint16_t addr, uint8_t value) {
+    if (watchpoints_.empty() || watchHit_ || std::find(watchpoints_.begin(), watchpoints_.end(), addr) == watchpoints_.end()) {
+        store(addr, value);
+        return;
+    }
+    const uint8_t before = peek(addr);
+    store(addr, value);
+    const uint8_t after = peek(addr);
+    if (after != before) watchHit_ = WatchHit{addr, before, after, instructionPc_};
+}
+
+void Machine::store(uint16_t addr, uint8_t value) {
     if (addr < mem::kRamStart) return;
     if (addr < mem::kTiles) {
         ram_[addr - mem::kRamStart] = value;

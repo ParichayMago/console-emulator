@@ -14,6 +14,8 @@ std::string trim(const std::string& s) {
 }
 
 // "$02A4" or "0x02A4".
+constexpr uint16_t kFirstDataAddress = 0xA000;  // work RAM, video memory and I/O: nothing runs from here
+
 bool parseAddress(const std::string& text, uint16_t& out, bool& tooBig) {
     size_t i = 0;
     if (!text.empty() && text[0] == '$') i = 1;
@@ -47,14 +49,16 @@ bool Breakpoints::add(const std::string& rawText, const SymbolTable* symbols, st
     uint16_t addr = 0;
     bool tooBig = false;
     if (parseAddress(text, addr, tooBig)) {
+        const bool watch = addr >= kFirstDataAddress;
         for (Breakpoint& b : list_) {
-            if (b.name.empty() && b.addr == addr) {
+            if (b.name.empty() && b.addr == addr && b.watch == watch) {
                 b.enabled = true;
                 return true;
             }
         }
         Breakpoint b;
         b.addr = addr;
+        b.watch = watch;
         list_.push_back(b);
         return true;
     }
@@ -72,8 +76,9 @@ bool Breakpoints::add(const std::string& rawText, const SymbolTable* symbols, st
         error = "No label called '" + text + "' in this program.";
         return false;
     }
+    const bool watch = *found >= kFirstDataAddress;
     for (Breakpoint& b : list_) {
-        if (b.name == text) {
+        if (b.name == text && b.watch == watch) {
             b.enabled = true;
             return true;
         }
@@ -81,13 +86,14 @@ bool Breakpoints::add(const std::string& rawText, const SymbolTable* symbols, st
     Breakpoint b;
     b.name = text;
     b.addr = *found;
+    b.watch = watch;
     list_.push_back(b);
     return true;
 }
 
 void Breakpoints::toggleAt(uint16_t addr, const SymbolTable* symbols) {
     for (size_t i = 0; i < list_.size(); ++i) {
-        if (list_[i].resolved && list_[i].addr == addr) {
+        if (!list_[i].watch && list_[i].resolved && list_[i].addr == addr) {
             list_.erase(list_.begin() + long(i));
             return;
         }
@@ -103,14 +109,21 @@ void Breakpoints::toggleAt(uint16_t addr, const SymbolTable* symbols) {
 
 const Breakpoint* Breakpoints::activeAt(uint16_t addr) const {
     for (const Breakpoint& b : list_) {
-        if (b.active() && b.addr == addr) return &b;
+        if (!b.watch && b.active() && b.addr == addr) return &b;
+    }
+    return nullptr;
+}
+
+const Breakpoint* Breakpoints::activeWatchAt(uint16_t addr) const {
+    for (const Breakpoint& b : list_) {
+        if (b.watch && b.active() && b.addr == addr) return &b;
     }
     return nullptr;
 }
 
 const Breakpoint* Breakpoints::anyAt(uint16_t addr) const {
     for (const Breakpoint& b : list_) {
-        if (b.resolved && b.addr == addr) return &b;
+        if (!b.watch && b.resolved && b.addr == addr) return &b;
     }
     return nullptr;
 }
@@ -135,14 +148,25 @@ void Breakpoints::resolve(const SymbolTable* symbols) {
 std::vector<uint16_t> Breakpoints::activeAddresses() const {
     std::vector<uint16_t> out;
     for (const Breakpoint& b : list_) {
-        if (b.active() && std::find(out.begin(), out.end(), b.addr) == out.end()) out.push_back(b.addr);
+        if (!b.watch && b.active() && std::find(out.begin(), out.end(), b.addr) == out.end()) out.push_back(b.addr);
     }
     return out;
 }
 
-std::string Breakpoints::describe(const Breakpoint& b) {
+std::vector<uint16_t> Breakpoints::activeWatchAddresses() const {
+    std::vector<uint16_t> out;
+    for (const Breakpoint& b : list_) {
+        if (b.watch && b.active() && std::find(out.begin(), out.end(), b.addr) == out.end()) out.push_back(b.addr);
+    }
+    return out;
+}
+
+std::string Breakpoints::place(const Breakpoint& b) {
     char addr[16];
     std::snprintf(addr, sizeof addr, "$%04X", b.addr);
-    if (b.name.empty()) return addr;
-    return b.name + " (" + addr + ")";
+    return b.name.empty() ? std::string(addr) : b.name + " (" + addr + ")";
+}
+
+std::string Breakpoints::describe(const Breakpoint& b) {
+    return b.watch ? "write " + place(b) : place(b);
 }

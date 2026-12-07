@@ -128,6 +128,17 @@ different game clears the list. A routine that runs every frame, like Orchard's 
 every frame; stop on a label inside it (`spawn_apple@free` is where the apple is made) to catch the
 event.
 
+**Write watches.** To find what changes a variable, type its name (`speed`) or an address from `$A000`
+up (work RAM, video memory, I/O: `$A003`, `PAD`, `SCX`) into the same box and press Enter. The game
+pauses right after the instruction that changes that address, whether the CPU or a DMA transfer it
+started wrote it. The CPU panel shows the old and the new value and the instruction that wrote
+(`WRITE speed ($A003)  01 -> 09`, `by 0123  ST [speed], r0`), and the status bar repeats it; the CPU
+is already past that instruction, so PC is on the next one. A write that leaves the value as it was
+does not stop the game. Watches are listed with the other breakpoints (with the current value), and
+switch off, remove and follow a renamed or moved variable the same way. Typing a label in the
+cartridge (below `$A000`) still stops at that instruction instead. Only the one byte at the address
+is watched.
+
 Command-line options (`cobble --help`):
 
 ```

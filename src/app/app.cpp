@@ -231,8 +231,7 @@ void App::handleShortcut(const SDL_Keysym& key) {
     } else if (key.sym == SDLK_F12) {
         saveScreenshot();
     } else if (key.sym == SDLK_F7 && paused_ && machine_.hasCartridge()) {
-        machine_.setPad(readPad());
-        machine_.stepInstruction();
+        stepOne();
     }
 }
 
@@ -294,12 +293,19 @@ void App::emulate(double seconds) {
     }
 }
 
-// Runs one frame, or until a breakpoint; returns false if it stopped at one (and so paused).
-bool App::runOneFrame() {
+void App::syncBreakpoints() {
     machine_.setBreakpoints(breakpoints_.activeAddresses());
+    machine_.setWatchpoints(breakpoints_.activeWatchAddresses());
+}
+
+// Runs one frame, or until a breakpoint or a watched write; returns false if it stopped at one (and so paused).
+bool App::runOneFrame() {
+    watchLine_[0].clear();
+    watchLine_[1].clear();
+    syncBreakpoints();
     machine_.setPad(readPad());
     if (!machine_.runFrame()) {
-        onBreakpointHit();
+        onStop();
         return false;
     }
     ++framesThisSecond_;
@@ -312,13 +318,47 @@ void App::stepFrame() {
     runOneFrame();
 }
 
-void App::onBreakpointHit() {
+// One instruction while paused. A watched write it makes is shown in the CPU panel.
+void App::stepOne() {
+    syncBreakpoints();
+    machine_.setPad(readPad());
+    machine_.stepInstruction();
+    noteWatchHit();
+}
+
+// Fills the CPU panel's lines about the write the machine has just reported, or empties them.
+void App::noteWatchHit() {
+    watchLine_[0].clear();
+    watchLine_[1].clear();
+    const std::optional<cobble::WatchHit>& hit = machine_.watchHit();
+    if (!hit) return;
+    const SymbolTable* symbols = runningSymbols();
+    const Breakpoint* w = breakpoints_.activeWatchAt(hit->addr);
+    char text[96];
+    const std::string what = w ? Breakpoints::place(*w) : std::string();
+    if (what.empty()) std::snprintf(text, sizeof text, "WRITE $%04X  %02X -> %02X", hit->addr, hit->oldValue, hit->newValue);
+    else std::snprintf(text, sizeof text, "WRITE %s  %02X -> %02X", what.c_str(), hit->oldValue, hit->newValue);
+    watchLine_[0] = text;
+    cobble::AddressNamer namer;
+    if (symbols) namer = [symbols](uint16_t a) { return symbols->operandName(a); };
+    const cobble::Disassembly d =
+        cobble::disassemble([this](uint16_t a) { return machine_.peek(a); }, hit->pc, namer);
+    std::snprintf(text, sizeof text, "by %04X  %s", hit->pc, d.text.c_str());
+    watchLine_[1] = text;
+}
+
+void App::onStop() {
     setPaused(true);
     showCpu_ = true;
-    const Breakpoint* b = breakpoints_.activeAt(machine_.cpu.pc);
-    message_ = "Stopped at breakpoint " + (b ? Breakpoints::describe(*b) : std::string("?"));
+    noteWatchHit();
     messageDetail_.clear();
     messageIsError_ = false;
+    if (machine_.watchHit()) {
+        message_ = watchLine_[0] + " (" + watchLine_[1] + ")";
+        return;
+    }
+    const Breakpoint* b = breakpoints_.activeAt(machine_.cpu.pc);
+    message_ = "Stopped at breakpoint " + (b ? Breakpoints::describe(*b) : std::string("?"));
 }
 
 // The names of the code that is running: only while that is the last good build of the open .asm
@@ -359,6 +399,8 @@ bool App::loadCartridge(const std::string& path, std::string* errorOut) {
 void App::installCartridge(const cobble::Cartridge& cart, const std::string& path) {
     if (path != cartPath_) breakpoints_.clear();  // addresses and names of another game mean nothing here
     machine_.insertCartridge(cart);
+    watchLine_[0].clear();
+    watchLine_[1].clear();
     cartPath_ = path;
     cartWarnings_ = cart.warnings;
     for (const std::string& w : cartWarnings_) std::fprintf(stderr, "cobble: %s: warning: %s\n", path.c_str(), w.c_str());
@@ -379,7 +421,11 @@ void App::installCartridge(const cobble::Cartridge& cart, const std::string& pat
 }
 
 void App::setPaused(bool paused) {
-    if (paused_ && !paused) machine_.stepOverBreakpoint();  // continuing from a breakpoint runs its instruction
+    if (paused_ && !paused) {
+        machine_.stepOverBreakpoint();
+        watchLine_[0].clear();
+        watchLine_[1].clear();
+    }  // continuing from a breakpoint runs its instruction
     paused_ = paused;
     // The note added to a reload message while paused is out of date once emulation runs again.
     const std::string hint = " - paused, F5 to start";
@@ -551,6 +597,8 @@ void App::saveTiles() {
 void App::reset() {
     if (!machine_.hasCartridge()) return;
     machine_.reset();
+    watchLine_[0].clear();
+    watchLine_[1].clear();
     console_.clear();
     frameAccumulator_ = 0;
 }
@@ -651,7 +699,7 @@ void App::drawMenuBar() {
         if (ImGui::MenuItem("Reset", "Ctrl+R", false, cart)) reset();
         ImGui::Separator();
         if (ImGui::MenuItem("Step frame", "F6", false, cart && paused_)) stepFrame();
-        if (ImGui::MenuItem("Step instruction", "F7", false, cart && paused_)) machine_.stepInstruction();
+        if (ImGui::MenuItem("Step instruction", "F7", false, cart && paused_)) stepOne();
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("View")) {
@@ -907,7 +955,7 @@ void App::drawCpuWindow() {
     if (ImGui::Button(paused_ ? "Continue" : "Pause")) setPaused(!paused_);
     ImGui::SameLine();
     ImGui::BeginDisabled(!paused_ || !cart);
-    if (ImGui::Button("Step")) machine_.stepInstruction();
+    if (ImGui::Button("Step")) stepOne();
     ImGui::SameLine();
     if (ImGui::Button("Frame")) stepFrame();
     ImGui::EndDisabled();
@@ -928,6 +976,11 @@ void App::drawCpuWindow() {
                 static_cast<unsigned long long>(machine_.framesCompleted()));
     ImGui::Text("%s%s%s", c.halted ? "HALT  " : "", machine_.irqPending() ? "vblank pending  " : "",
                 c.faulted ? "FAULTED" : "");
+    // What the last watched write did (two lines, always there so the panel keeps its height).
+    ImGui::PushStyleColor(ImGuiCol_Text, kBreakpointColour);
+    ImGui::TextUnformatted(watchLine_[0].empty() ? " " : watchLine_[0].c_str());
+    ImGui::TextUnformatted(watchLine_[1].empty() ? " " : watchLine_[1].c_str());
+    ImGui::PopStyleColor();
     ImGui::Separator();
 
     bool atPc = true;
@@ -982,11 +1035,13 @@ void App::drawBreakpoints(const SymbolTable* symbols) {
 
     bool submit = false;
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-    submit |= ImGui::InputTextWithHint("##bpinput", symbols ? "break at label or $addr" : "break at $addr", breakpointInput_,
+    submit |= ImGui::InputTextWithHint("##bpinput", symbols ? "label or $addr" : "$addr", breakpointInput_,
                                        sizeof breakpointInput_, ImGuiInputTextFlags_EnterReturnsTrue);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Stop when the game gets to a label (%s) or an address ($02A4).\nYou can also click a line of the listing.",
-                          symbols ? "spawn_apple" : "needs a game opened from its .asm");
+        ImGui::SetTooltip("Stop at an instruction: a label in the cartridge (%s) or an address below $A000.\n"
+                          "Stop after a write that changes a variable or register: a RAM label (%s) or an address from $A000.\n"
+                          "You can also click a line of the listing to stop at it.",
+                          symbols ? "spawn_apple" : "needs a game opened from its .asm", symbols ? "speed" : "or $A003");
     }
     ImGui::SameLine();
     submit |= ImGui::Button("Add");
@@ -1014,7 +1069,13 @@ void App::drawBreakpoints(const SymbolTable* symbols) {
             if (ImGui::SmallButton("x")) remove = int(i);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove");
             ImGui::SameLine();
-            const std::string text = Breakpoints::describe(b) + (b.resolved ? "" : "  not in this build");
+            std::string text = Breakpoints::describe(b);
+            if (b.watch && b.resolved) {
+                char value[16];
+                std::snprintf(value, sizeof value, "  = %02X", machine_.peek(b.addr));
+                text += value;
+            }
+            if (!b.resolved) text += "  not in this build";
             ImGui::PushStyleColor(ImGuiCol_Text, !b.resolved ? kWarnColour : b.enabled ? kBreakpointColour : kDisabledBreakpointColour);
             ImGui::TextUnformatted(text.c_str());
             ImGui::PopStyleColor();
