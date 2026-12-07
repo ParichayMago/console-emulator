@@ -29,6 +29,10 @@ DMASRC      = $FF10
 DMADST      = $FF12
 DMALEN      = $FF14
 DMACTL      = $FF16
+SNDFREQ     = $FF40                 ; pitch in Hz (16 bits)
+SNDVOL      = $FF42                 ; volume 0-15
+SNDLEN      = $FF43                 ; frames to play; writing it starts the sound
+SNDDECAY    = $FF44                 ; frames between steps of 1 down in the volume (0: stays loud)
 
 PAD_LEFT    = $04
 PAD_RIGHT   = $08
@@ -37,6 +41,11 @@ VCTRL_ON    = $03                   ; background and sprites on
 DMA_COPY    = 1
 DMA_FILL    = 2
 ATTR_FLIPX  = $01
+
+CATCH_PITCH  = 988                  ; Hz: the catch sound is a short high B
+CATCH_VOLUME = 10
+CATCH_DECAY  = 1                    ; the volume drops by 1 every frame...
+CATCH_FRAMES = 10                   ; ...so it has faded out by the time the sound ends (a sixth of a second)
 
 ; --- tile numbers ---------------------------------------------------------------------------
 ; Tiles 0-10 are the game's own pictures (at the end of this file). Tiles 32-90 are the font in
@@ -292,9 +301,24 @@ move_apples:
         ST [w3], r0
         CALL add_point
         CALL draw_score
+        CALL play_catch
 @skip:  ADDW w3, #4
         CMP r6, #lo(SPRITES + (FIRST_APPLE + APPLE_SLOTS) * 4)
         BNE @next
+        RET
+
+; Plays the catch sound: set the pitch, the volume and how fast it fades, then start it by giving its
+; length in frames. Catching another apple while it is still playing starts it again at full volume.
+play_catch:
+        LDW w0, #CATCH_PITCH
+        ST [SNDFREQ], r0
+        ST [SNDFREQ + 1], r1
+        LD r0, #CATCH_VOLUME
+        ST [SNDVOL], r0
+        LD r0, #CATCH_DECAY
+        ST [SNDDECAY], r0
+        LD r0, #CATCH_FRAMES
+        ST [SNDLEN], r0
         RET
 
 ; Returns the difficulty level in r0: one per 10 apples caught, at most MAX_LEVEL.

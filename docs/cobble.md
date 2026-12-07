@@ -13,7 +13,7 @@ The Cobble is a small 8-bit console:
 | Frame rate  | 60 frames per second, 64,000 CPU cycles per frame                         |
 | Controller  | One pad: d-pad plus A, B, Select, Start                                   |
 | Cartridge   | One `.cob` file: 64-byte header followed by the ROM image                 |
-| Sound       | Not specified yet (I/O range reserved)                                    |
+| Sound       | One square-wave channel, mono, 48 kHz (section 4.6)                       |
 
 Numbers written `$1234` are hexadecimal. All 16-bit values are stored little-endian (low byte at the
 lower address) everywhere: in memory, on the stack, in instructions and in the cartridge header.
@@ -421,7 +421,11 @@ If sprites are disabled (`VCTRL` bit 1 = 0), none are drawn.
 | `$FF14` | `DMALEN` | R/W    | `$0000` | DMA length in bytes, low (`$FF15`: high)             |
 | `$FF16` | `DMACTL` | W      | —       | Start a DMA transfer (section 4.4); reads `$00`      |
 | `$FF20` | `DEBUG`  | W      | —       | Development output (section 4.5); reads `$00`        |
-| `$FF40`–`$FF7F` | |        |         | Reserved for sound                                   |
+| `$FF40` | `SNDFREQ`| R/W    | `$0000` | Sound pitch in Hz, low byte (`$FF41`: high byte)     |
+| `$FF42` | `SNDVOL` | R/W    | `$00`   | Sound volume, bits 0–3 (0 = silent, 15 = loudest)    |
+| `$FF43` | `SNDLEN` | R/W    | `$00`   | Sound length: frames left to play (section 4.6)      |
+| `$FF44` | `SNDDECAY`| R/W   | `$00`   | Sound fade-out: frames per volume step (0 = none)    |
+| `$FF45`–`$FF7F` | |        |         | Reserved for more sound                              |
 
 All other addresses in `$FF00`–`$FFFF` are unused (read `$FF`, writes ignored). Writes to read-only
 registers are ignored. `VCTRL` bits 2–7 and `IRQ` bits 1–7 read as 0.
@@ -463,6 +467,41 @@ values afterwards. A length of 0 does nothing.
 Each byte written to `DEBUG` is sent to the developer: the emulator shows it in its debug console as
 a character (byte `$0A` starts a new line). Real hardware would ignore it, so release builds of
 games should not depend on it.
+
+### 4.6 Sound
+
+The console has one sound channel that plays a square wave. Four registers control it:
+
+| Register   | Meaning |
+|------------|---------|
+| `SNDFREQ`  | The pitch in Hz, as a 16-bit number (440 is `$01B8`, concert A). Useful values are 20–20000; a pitch of 0 is silent. |
+| `SNDVOL`   | The volume in bits 0–3, from 0 (silent) to 15. Bits 4–7 are ignored and read as 0. |
+| `SNDLEN`   | How many frames the tone still has to play. |
+| `SNDDECAY` | How quickly the volume falls while the tone plays: the number of frames between steps of 1 down in `SNDVOL`. 0 (the reset value) keeps the volume constant. |
+
+The channel sounds while `SNDLEN` is not 0, and `SNDLEN` goes down by 1 at the start of every vertical
+blank until it reaches 0 (so the longest tone is 255 frames, a little over 4 seconds). To play a note,
+set `SNDFREQ` and `SNDVOL`, then write the number of frames to `SNDLEN`; writing 0 to `SNDLEN` stops the
+sound at once. Writing `SNDLEN` while a tone is still playing makes it last for the new number of
+frames, without a break in the wave. `SNDFREQ` and `SNDVOL` take effect immediately, so changing them
+from frame to frame makes slides and tunes.
+
+The fade-out works on `SNDVOL` itself. At each vertical blank while `SNDLEN` is not 0 and `SNDDECAY`
+is *d* > 0, a counter goes up by 1, and when it reaches *d* it is cleared and `SNDVOL` goes down by 1
+(it stops at 0, which is silent, whatever `SNDLEN` still says). So `SNDVOL` reads as the current
+volume, not the one that was set. Writing `SNDVOL` or `SNDDECAY` clears the counter, so each starts
+a fresh first step. For a plucked note set the pitch, `SNDVOL` to 12, `SNDDECAY` to 2 and `SNDLEN` to
+24: the volume then falls by one step every two frames and the note has died away when the length ends.
+With `SNDDECAY` 1 and `SNDLEN` equal to `SNDVOL` *v*, the tone plays at volume *v*, *v*−1, … 1 in
+successive frames.
+
+The output has one sample for every 80 CPU cycles (48,000 a second, 800 a frame), mono, signed 16
+bit. The wave is `+1024·SNDVOL` while high and `−1024·SNDVOL` while low, and 0 when the channel is
+silent. It starts low at the beginning of a tone that begins from silence. Pitches above 24,000 Hz
+cannot be reproduced at this sample rate and sound lower than written. The emulator plays the output
+through the computer's speakers.
+
+Reset sets all four registers to 0.
 
 ---
 

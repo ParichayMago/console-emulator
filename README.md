@@ -15,7 +15,7 @@ assembler, and a test cartridge.
 * [carts/orchard](carts/orchard/orchard.asm) — a complete small game to read: catch the falling
   apples in a basket (Left and Right to move, Start to begin; three misses and it is game over). It
   shows a title screen, text (with the ASCII-indexed font in `font.inc`), random numbers, sprites,
-  scoring and difficulty in about 500 lines, plus the font.
+  scoring, difficulty and a short fading sound when you catch an apple in about 550 lines, plus the font.
 
 ## Building
 
@@ -104,8 +104,37 @@ Open panels stack in a column to the right of the picture, and the window grows 
 that the whole picture and the whole column show at once, as far as the screen allows. Drag a panel by
 its title bar to take it out of the column; closing and opening it again puts it back.
 
+The console has one sound channel (pitch, volume, length and fade-out registers, section 4.6 of the hardware
+reference), played through the computer's speakers while a game runs. **Console > Sound** switches it
+off. Nothing is played while paused, and if the computer has no sound device the games run silently.
+
+**File > Record sound as WAV** starts keeping everything the console plays; **Stop recording sound and
+save** (the same menu item, which shows the length so far) writes it next to the cartridge as
+`<name>-sound-<date>-<time>.wav` (mono, 16 bit, 48,000 Hz). The file is created when you start, so an
+unwritable folder is reported at once, and the samples are written to it as they are made (about
+96 KB a second on disk, nothing piling up in memory), so a recording can run for a whole playthrough;
+the file is a playable WAV at every moment, even if the emulator is killed. If the file runs
+out of room (a full disk, or the 4 GiB a WAV file can hold), the recording ends there and the game keeps
+running: the status bar says `Saved orchard-sound-….wav (2.08 s), but the recording ended early: <why>`
+(the take and its length come first, the full text is in the hover), and that much is in the file, which
+opens as a normal WAV with exactly that length. Stopping a normal recording says `Saved <file> (<length>)`. Closing the window with a recording running finishes it, and a recording that caught no
+sound leaves no file. It records the console's output, not the speakers', so it works with no sound
+device, with **Console > Sound** off and while paused: stepping a frame (F6) or an instruction (F7)
+adds exactly the samples that running it would have made, so the same game and the same buttons give
+the same file however you ran it, and two versions of a sound can be compared sample by sample. The
+same recording from the command line is `cobble --headless --frames 120 --wav out.wav game.asm`, but
+nothing presses buttons in a scripted run, so that is for sounds a game makes on its own.
+
+The CPU panel's two **Sound** lines follow the sound registers live as you step: the pitch, the volume
+as a number and a bar (`SNDVOL` falls by itself while `SNDDECAY` is set), and below it `playing, 4 frames
+left, vol -1 every frame`, or, dimmed, why nothing is heard: `quiet: volume faded to 0, 3 frames left`,
+`quiet: length ended, volume faded to 0`, `quiet: pitch 0` or `quiet: length 0 (tone over)`. To stop
+the moment a sound starts, put a write watch on `SNDLEN` (using the name your source gives it); the
+fade itself is done by the console, not by a write, so a watch does not stop at its steps: use Frame
+(F6) for those.
+
 A game controller works too. **View** has window sizes (1× to 6×) and these panels: **CPU**
-(registers, flags, video line, disassembly at PC, step buttons), **Debug output** (text the game
+(registers, flags, video line, the sound channel, disassembly at PC, step buttons), **Debug output** (text the game
 writes to the `DEBUG` register) and **Cartridge info** (and Memory and Tile inspector, below). When the game was opened from its `.asm` file, the CPU panel's disassembly uses the names from the
 source: `CALL move_basket`, `ST [misses], r0`, `LD r0, [PAD]`, `ST [SPRITES+5], r1` for the operands
 that are addresses, and each label (`update:`, `update@waiting:` for a local `@waiting`) on a line of
@@ -209,6 +238,7 @@ Command-line options (`cobble --help`):
 --scale N          initial window size as a multiple of 192x128 (1-8, default 4)
 --frames N         run N frames as fast as possible, then quit
 --screenshot FILE  with --frames, save a BMP of the window (or of the console screen with --headless)
+--wav FILE         with --frames, save the sound of the whole run as a WAV file
 --headless         no window: run the console only; prints debug output, exit status 3 on a CPU fault
 ```
 

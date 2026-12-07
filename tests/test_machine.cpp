@@ -42,7 +42,8 @@ TEST_CASE("memory map") {
     CHECK(m->read(0xE520) == 0xFF);   // unmapped
     CHECK(m->read(0xFEFF) == 0xFF);
     CHECK(m->read(0xFF01) == 0xFF);   // unused I/O
-    CHECK(m->read(0xFF40) == 0xFF);   // reserved for sound
+    CHECK(m->read(0xFF45) == 0xFF);   // reserved for more sound
+    CHECK(m->read(0xFF7F) == 0xFF);
 }
 
 TEST_CASE("reset state") {
@@ -313,4 +314,215 @@ TEST_CASE("palette conversion") {
     CHECK(cobble::paletteToArgb(0x000) == 0xFF000000u);
     CHECK(cobble::paletteToArgb(0xFFF) == 0xFFFFFFFFu);
     CHECK(cobble::paletteToArgb(0x25A) == 0xFF2255AAu);
+}
+
+namespace {
+
+// Runs whole frames of an idle machine and returns the audio they made.
+std::vector<int16_t> audioOf(cobble::Machine& m, int frames) {
+    m.takeAudio();
+    for (int i = 0; i < frames; ++i) m.runFrame();
+    return m.takeAudio();
+}
+
+const char* kIdle = "@l: BRA @l";
+
+// The first frame after reset is short (it ends at the first vblank), so run it before measuring.
+std::unique_ptr<cobble::Machine> idleSoundMachine() {
+    auto m = machineFromAsm(kIdle);
+    m->runFrame();
+    return m;
+}
+
+}  // namespace
+
+TEST_CASE("sound: the registers read back what was written, and reset clears them") {
+    auto m = machineFromAsm(kIdle);
+    CHECK(m->read(0xFF40) == 0);
+    CHECK(m->read(0xFF41) == 0);
+    CHECK(m->read(0xFF42) == 0);
+    CHECK(m->read(0xFF43) == 0);
+    m->write(0xFF40, 0xB8);
+    m->write(0xFF41, 0x01);
+    m->write(0xFF42, 0xFA);
+    m->write(0xFF43, 7);
+    CHECK(m->read(cobble::io::kSndFreq) == 0xB8);
+    CHECK(m->read(cobble::io::kSndFreq + 1) == 0x01);
+    CHECK(m->read(cobble::io::kSndVol) == 0x0A);  // only bits 0-3
+    CHECK(m->read(cobble::io::kSndLen) == 7);
+    m->write(0xFF44, 0xF3);
+    CHECK(m->read(cobble::io::kSndDecay) == 0xF3);
+    m->reset();
+    CHECK(m->read(0xFF44) == 0);
+    CHECK(m->read(0xFF40) == 0);
+    CHECK(m->read(0xFF41) == 0);
+    CHECK(m->read(0xFF42) == 0);
+    CHECK(m->read(0xFF43) == 0);
+}
+
+TEST_CASE("sound: a machine that never plays anything is silent, 800 samples a frame") {
+    auto m = idleSoundMachine();
+    const auto audio = audioOf(*m, 3);
+    CHECK(audio.size() == 3 * cobble::kSamplesPerFrame);
+    for (int16_t v : audio) CHECK(v == 0);
+}
+
+TEST_CASE("sound: a tone is a square wave of the written pitch and volume") {
+    auto m = idleSoundMachine();
+    m->write(0xFF40, 480 & 0xFF);  // 480 Hz: exactly 100 samples a cycle
+    m->write(0xFF41, 480 >> 8);
+    m->write(0xFF42, 5);
+    m->write(0xFF43, 10);
+    const auto audio = audioOf(*m, 2);
+    REQUIRE(audio.size() == 1600);
+    int rises = 0;
+    for (size_t i = 0; i < audio.size(); ++i) {
+        CHECK(std::abs(audio[i]) == 5 * 1024);
+        if (i > 0 && audio[i - 1] < 0 && audio[i] > 0) ++rises;
+    }
+    CHECK(audio[0] < 0);  // starts low
+    CHECK(rises == 16);  // 1600 samples are 16 cycles of 100 samples
+}
+
+TEST_CASE("sound: the tone lasts SNDLEN frames, counted down at every vblank") {
+    auto m = machineFromAsm(kIdle);
+    m->write(0xFF40, 0xB8);
+    m->write(0xFF41, 0x01);
+    m->write(0xFF42, 8);
+    m->write(0xFF43, 3);
+    m->takeAudio();
+    for (int f = 0; f < 5; ++f) {
+        m->runFrame();
+        const auto audio = m->takeAudio();
+        bool anySound = false;
+        for (int16_t v : audio) anySound |= v != 0;
+        // runFrame returns at the start of a vblank, which is also when the counter goes down
+        CHECK(m->read(cobble::io::kSndLen) == (f < 3 ? 3 - 1 - f : 0));
+        CHECK(anySound == (f < 3));
+    }
+}
+
+TEST_CASE("sound: writing 0 to SNDLEN stops the tone, and volume 0 or pitch 0 are silent") {
+    auto m = machineFromAsm(kIdle);
+    auto sounds = [&] {
+        for (int16_t v : audioOf(*m, 1)) {
+            if (v != 0) return true;
+        }
+        return false;
+    };
+    m->write(0xFF40, 0xB8);
+    m->write(0xFF41, 0x01);
+    m->write(0xFF42, 8);
+    m->write(0xFF43, 200);
+    CHECK(sounds());
+    m->write(0xFF42, 0);
+    CHECK_FALSE(sounds());
+    m->write(0xFF42, 8);
+    CHECK(sounds());
+    m->write(0xFF40, 0);
+    m->write(0xFF41, 0);
+    CHECK_FALSE(sounds());
+    m->write(0xFF40, 0xB8);
+    m->write(0xFF41, 0x01);
+    CHECK(sounds());
+    m->write(0xFF43, 0);
+    CHECK_FALSE(sounds());
+}
+
+TEST_CASE("sound: rewriting SNDLEN during a tone does not break the wave") {
+    auto start = [] {
+        auto m = machineFromAsm(kIdle);
+        m->write(0xFF40, 0xB8);
+        m->write(0xFF41, 0x01);
+        m->write(0xFF42, 8);
+        m->write(0xFF43, 100);
+        return m;
+    };
+    auto plain = start();
+    auto rewritten = start();
+    audioOf(*plain, 1);
+    audioOf(*rewritten, 1);
+    rewritten->write(0xFF43, 100);
+    CHECK(audioOf(*rewritten, 1) == audioOf(*plain, 1));
+}
+
+TEST_CASE("sound: audio is made while the CPU is halted, and unread audio is capped at one second") {
+    auto m = machineFromAsm("HALT\n@l: BRA @l");
+    m->write(0xFF40, 0xB8);
+    m->write(0xFF41, 0x01);
+    m->write(0xFF42, 8);
+    m->write(0xFF43, 255);
+    for (int i = 0; i < 100; ++i) m->runFrame();  // nobody takes the audio
+    const auto audio = m->takeAudio();
+    CHECK(audio.size() == size_t(cobble::kSampleRate));
+}
+
+namespace {
+
+int loudness(const std::vector<int16_t>& audio) {
+    int peak = 0;
+    for (int16_t v : audio) peak = std::max(peak, std::abs(int(v)));
+    return peak / 1024;  // the volume setting it was played at
+}
+
+void startTone(cobble::Machine& m, int vol, int decay, int len) {
+    m.write(0xFF40, 0xB8);
+    m.write(0xFF41, 0x01);
+    m.write(0xFF42, uint8_t(vol));
+    m.write(0xFF44, uint8_t(decay));
+    m.write(0xFF43, uint8_t(len));
+}
+
+}  // namespace
+
+TEST_CASE("sound: without a decay the volume stays where it was set") {
+    auto m = idleSoundMachine();
+    startTone(*m, 9, 0, 20);
+    for (int f = 0; f < 5; ++f) CHECK(loudness(audioOf(*m, 1)) == 9);
+    CHECK(m->read(cobble::io::kSndVol) == 9);
+}
+
+TEST_CASE("sound: SNDDECAY steps the volume down every that many frames") {
+    auto m = idleSoundMachine();
+    startTone(*m, 6, 2, 12);
+    std::vector<int> heard;
+    for (int f = 0; f < 12; ++f) heard.push_back(loudness(audioOf(*m, 1)));
+    CHECK(heard == std::vector<int>{6, 6, 5, 5, 4, 4, 3, 3, 2, 2, 1, 1});
+    CHECK(m->read(cobble::io::kSndVol) == 0);  // SNDVOL shows the current volume
+    CHECK(m->read(cobble::io::kSndLen) == 0);
+}
+
+TEST_CASE("sound: with SNDDECAY 1 and SNDLEN equal to SNDVOL the tone fades out as the length ends") {
+    auto m = idleSoundMachine();
+    startTone(*m, 5, 1, 5);
+    std::vector<int> heard;
+    for (int f = 0; f < 7; ++f) heard.push_back(loudness(audioOf(*m, 1)));
+    CHECK(heard == std::vector<int>{5, 4, 3, 2, 1, 0, 0});
+    CHECK(m->read(cobble::io::kSndVol) == 0);
+    CHECK(m->read(cobble::io::kSndLen) == 0);
+}
+
+TEST_CASE("sound: the volume stops falling at 0 and the decay stops when the tone ends") {
+    auto m = idleSoundMachine();
+    startTone(*m, 3, 1, 20);
+    for (int f = 0; f < 6; ++f) m->runFrame();
+    CHECK(m->read(cobble::io::kSndVol) == 0);
+    CHECK(m->read(cobble::io::kSndLen) == 14);
+
+    startTone(*m, 9, 1, 2);
+    for (int f = 0; f < 6; ++f) m->runFrame();
+    CHECK(m->read(cobble::io::kSndVol) == 7);  // two steps while it played, none after
+}
+
+TEST_CASE("sound: writing SNDVOL starts the fade again from a fresh step") {
+    auto m = idleSoundMachine();
+    startTone(*m, 8, 3, 100);
+    m->runFrame();
+    m->runFrame();
+    m->write(0xFF42, 8);  // two of the three frames of the first step are gone; they no longer count
+    m->runFrame();
+    m->runFrame();
+    CHECK(m->read(cobble::io::kSndVol) == 8);
+    m->runFrame();
+    CHECK(m->read(cobble::io::kSndVol) == 7);
 }

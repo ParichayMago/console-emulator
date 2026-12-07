@@ -16,12 +16,14 @@
 #include "memory_view.h"
 #include "panel_layout.h"
 #include "tile_inspector.h"
+#include "sound_recorder.h"
 
 struct AppOptions {
     std::string cartPath;
     int scale = 4;
     int quitAfterFrames = -1;   // >= 0: quit after this many emulated frames
     std::string screenshotPath; // with quitAfterFrames: save the window as BMP before quitting
+    std::string wavPath;        // with quitAfterFrames: save the sound of the whole run here as a WAV file
     bool showDebugger = false;  // open the CPU and debug output windows at start
 };
 
@@ -50,6 +52,11 @@ private:
     void noteWatchHit();
     const SymbolTable* runningSymbols() const;
     void collectDebugOutput();
+    void collectAudio();
+    void playAudio();
+    bool startSoundRecording(const std::string& path = "");
+    bool stopSoundRecording();
+    void silenceAudio();
     bool loadCartridge(const std::string& path, std::string* errorOut = nullptr);
     void installCartridge(const cobble::Cartridge& cart, const std::string& path);
     bool openCartridge(const std::string& path);
@@ -102,6 +109,10 @@ private:
     SDL_Renderer* renderer_ = nullptr;
     SDL_Texture* screen_ = nullptr;
     SDL_GameController* controller_ = nullptr;
+    SDL_AudioDeviceID audio_ = 0;  // 0: no sound device (the console still runs, silently)
+    bool soundOn_ = true;
+    std::vector<int16_t> pendingAudio_;  // made by the console, not yet sent to the speakers
+    SoundRecorder recorder_;  // while recording, the sound goes straight to the file, not into memory
     std::string iniPath_;
 
     cobble::Machine machine_;

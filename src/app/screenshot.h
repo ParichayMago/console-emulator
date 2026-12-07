@@ -15,6 +15,11 @@ std::string nextScreenshotPath(const std::string& cartPath, std::time_t when);
 // numbered like the screenshots when it exists. A new file every time, so edited art is never overwritten.
 std::string nextTilesPath(const std::string& cartPath, std::time_t when);
 
+// "<folder>/<cartridge name><label>-YYYY-MM-DD-HHMMSS<extension>" in the cartridge's folder, numbered
+// like the screenshots when it exists. The other nextXxxPath functions, and the WAV recordings, use it.
+std::string nextSiblingPath(const std::string& cartPath, const std::string& label, const std::string& extension,
+                            std::time_t when);
+
 constexpr int kTileSheetWidth = 128;   // 16 tiles of 8 pixels
 constexpr int kTileSheetHeight = 128;  // 16 rows of tiles
 

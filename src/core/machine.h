@@ -21,6 +21,9 @@ constexpr int kVisibleLines = 128;
 constexpr int kCyclesPerFrame = kCyclesPerLine * kLinesPerFrame;  // 64,000
 constexpr int kFramesPerSecond = 60;
 constexpr int kCpuHz = kCyclesPerFrame * kFramesPerSecond;         // 3,840,000
+constexpr int kSampleRate = 48000;                                 // audio output: mono, signed 16 bit
+constexpr int kCyclesPerSample = kCpuHz / kSampleRate;             // 80
+constexpr int kSamplesPerFrame = kSampleRate / kFramesPerSecond;   // 800
 
 namespace mem {
 constexpr uint16_t kRamStart = 0xA000;
@@ -47,6 +50,10 @@ constexpr uint16_t kDmaDst = 0xFF12;
 constexpr uint16_t kDmaLen = 0xFF14;
 constexpr uint16_t kDmaCtl = 0xFF16;
 constexpr uint16_t kDebug = 0xFF20;
+constexpr uint16_t kSndFreq = 0xFF40;
+constexpr uint16_t kSndVol = 0xFF42;
+constexpr uint16_t kSndLen = 0xFF43;
+constexpr uint16_t kSndDecay = 0xFF44;
 }  // namespace io
 
 enum PadButton : uint8_t {
@@ -131,6 +138,11 @@ public:
     // The last composed picture, one 0xAARRGGBB value per pixel, row by row.
     const std::array<uint32_t, kScreenWidth * kScreenHeight>& frame() const { return frame_; }
 
+    // Returns and clears the audio made since the last call: kSampleRate mono samples per second of
+    // emulated time, kSamplesPerFrame per frame. Samples nobody takes are dropped, oldest first, once
+    // more than a second has piled up.
+    std::vector<int16_t> takeAudio();
+
     // Returns and clears everything written to the DEBUG register since the last call.
     std::string takeDebugOutput();
 
@@ -150,6 +162,7 @@ private:
     void renderLine(int y);
     void runDma(uint8_t command);
     uint8_t readIo(uint16_t addr, bool sideEffects);
+    void makeSamples(int cycles);
 
     std::vector<uint8_t> rom_;
     std::string title_;
@@ -167,6 +180,11 @@ private:
     bool spritesHidden_ = false;
     int dmaStall_ = 0;
     std::string debugOut_;
+    uint16_t sndFreq_ = 0;
+    uint8_t sndVol_ = 0, sndLen_ = 0, sndDecay_ = 0, sndDecayCount_ = 0;
+    uint32_t sndPhase_ = 0;
+    int sampleCycles_ = 0;
+    std::vector<int16_t> audio_;
     std::vector<uint16_t> breakpoints_;
     int skipBreakpointAt_ = -1;
     std::vector<uint16_t> watchpoints_;

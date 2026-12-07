@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 #include <string>
 
 #include "app.h"
@@ -10,6 +11,7 @@
 #include "cart_path.h"
 #include "cartridge.h"
 #include "machine.h"
+#include "wav.h"
 
 namespace {
 
@@ -26,6 +28,8 @@ void usage(FILE* to) {
                  "  --frames N         run N frames as fast as possible, then quit\n"
                  "  --screenshot FILE  with --frames, save a BMP picture before quitting: of the whole\n"
                  "                     window, or of the 192x128 console screen with --headless\n"
+                 "  --wav FILE         with --frames, save the sound of the whole run as a WAV file (mono,\n"
+                 "                     16 bit, 48000 Hz). Nothing presses buttons in a scripted run\n"
                  "  --headless         no window: just run the console (needs --frames); prints the\n"
                  "                     game's debug output and exits with status 3 on a CPU fault\n"
                  "  -h, --help         show this help\n");
@@ -57,8 +61,18 @@ int runHeadless(const AppOptions& opt) {
     for (const std::string& w : cart.warnings) std::fprintf(stderr, "cobble: warning: %s\n", w.c_str());
     cobble::Machine machine;
     machine.insertCartridge(cart);
+    WavWriter sound;
+    if (!opt.wavPath.empty() && !sound.open(opt.wavPath, cobble::kSampleRate, error)) {
+        std::fprintf(stderr, "cobble: cannot create %s: %s\n", opt.wavPath.c_str(), error.c_str());
+        return 1;
+    }
+    bool soundOk = true;
     for (int i = 0; i < opt.quitAfterFrames; ++i) {
         machine.runFrame();
+        if (sound.isOpen() && !sound.append(machine.takeAudio(), error)) {
+            std::fprintf(stderr, "cobble: cannot write %s: %s\n", opt.wavPath.c_str(), error.c_str());
+            soundOk = false;
+        }
         const std::string out = machine.takeDebugOutput();
         std::fwrite(out.data(), 1, out.size(), stdout);
         if (machine.cpu.faulted) break;
@@ -66,6 +80,11 @@ int runHeadless(const AppOptions& opt) {
     std::fflush(stdout);
 
     int code = 0;
+    if (!sound.close(error)) {
+        std::fprintf(stderr, "cobble: cannot finish %s: %s\n", opt.wavPath.c_str(), error.c_str());
+        soundOk = false;
+    }
+    if (!soundOk) code = 1;
     if (!opt.screenshotPath.empty()) {
         SDL_Surface* s = SDL_CreateRGBSurfaceWithFormatFrom(const_cast<uint32_t*>(machine.frame().data()),
                                                             cobble::kScreenWidth, cobble::kScreenHeight, 32,
@@ -113,6 +132,8 @@ int main(int argc, char** argv) {
             }
         } else if (a == "--screenshot") {
             opt.screenshotPath = value();
+        } else if (a == "--wav") {
+            opt.wavPath = value();
         } else if (a == "--debug") {
             opt.showDebugger = true;
         } else if (a == "--headless") {
@@ -130,6 +151,10 @@ int main(int argc, char** argv) {
     }
     if (!opt.screenshotPath.empty() && opt.quitAfterFrames < 0) {
         std::fprintf(stderr, "cobble: --screenshot needs --frames\n");
+        return 2;
+    }
+    if (!opt.wavPath.empty() && opt.quitAfterFrames < 0) {
+        std::fprintf(stderr, "cobble: --wav needs --frames\n");
         return 2;
     }
     if (headless) {

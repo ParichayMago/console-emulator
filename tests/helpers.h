@@ -2,6 +2,9 @@
 
 #include <doctest/doctest.h>
 
+#include <sys/resource.h>
+
+#include <csignal>
 #include <memory>
 #include <string>
 #include <vector>
@@ -51,5 +54,23 @@ inline uint32_t paletteColour(int index) { return cobble::paletteToArgb(cobble::
 inline uint32_t pixel(const cobble::Machine& m, int x, int y) {
     return m.frame()[size_t(y * cobble::kScreenWidth + x)];
 }
+
+// While alive, no file this process writes can grow past `bytes`: a write that would is refused with "File
+// too large", as on a full disk, instead of the process being killed.
+struct FileSizeLimit {
+    rlimit saved{};
+    void (*savedHandler)(int) = SIG_DFL;
+    explicit FileSizeLimit(rlim_t bytes) {
+        getrlimit(RLIMIT_FSIZE, &saved);
+        savedHandler = std::signal(SIGXFSZ, SIG_IGN);
+        rlimit limit = saved;
+        limit.rlim_cur = bytes;
+        setrlimit(RLIMIT_FSIZE, &limit);
+    }
+    ~FileSizeLimit() {
+        setrlimit(RLIMIT_FSIZE, &saved);
+        std::signal(SIGXFSZ, savedHandler);
+    }
+};
 
 }  // namespace test

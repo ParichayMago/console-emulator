@@ -49,6 +49,11 @@ void Machine::reset() {
     dmaActive_ = false;
     dmaStall_ = 0;
     debugOut_.clear();
+    sndFreq_ = 0;
+    sndVol_ = sndLen_ = sndDecay_ = sndDecayCount_ = 0;
+    sndPhase_ = 0;
+    sampleCycles_ = 0;
+    audio_.clear();
     line_ = 0;
     lineCycle_ = 0;
     totalCycles_ = 0;
@@ -102,6 +107,7 @@ int Machine::stepInstruction() {
 
 void Machine::tick(int cycles) {
     totalCycles_ += uint64_t(cycles);
+    makeSamples(cycles);
     lineCycle_ += cycles;
     while (lineCycle_ >= kCyclesPerLine) {
         lineCycle_ -= kCyclesPerLine;
@@ -117,8 +123,31 @@ void Machine::startLine() {
         cpu.halted = false;
         ++frameCounter_;
         ++framesCompleted_;
+        if (sndLen_ > 0) {
+            if (sndDecay_ > 0 && ++sndDecayCount_ >= sndDecay_) {
+                sndDecayCount_ = 0;
+                if (sndVol_ > 0) --sndVol_;
+            }
+            --sndLen_;
+        }
         frameDone_ = true;
     }
+}
+
+// One sample for every 80 cycles that pass, from the sound registers as they are at that moment.
+void Machine::makeSamples(int cycles) {
+    sampleCycles_ += cycles;
+    while (sampleCycles_ >= kCyclesPerSample) {
+        sampleCycles_ -= kCyclesPerSample;
+        int16_t sample = 0;
+        if (sndLen_ > 0 && sndFreq_ > 0 && sndVol_ > 0) {
+            sndPhase_ += uint32_t((uint64_t(sndFreq_) << 32) / kSampleRate);
+            const int amplitude = sndVol_ * 1024;
+            sample = int16_t((sndPhase_ & 0x80000000u) ? amplitude : -amplitude);
+        }
+        audio_.push_back(sample);
+    }
+    if (audio_.size() > size_t(kSampleRate)) audio_.erase(audio_.begin(), audio_.end() - kSampleRate);
 }
 
 void Machine::redrawFrame() {
@@ -193,6 +222,11 @@ uint8_t Machine::readIo(uint16_t addr, bool sideEffects) {
         case io::kDmaLen + 1: return uint8_t(dmaLen_ >> 8);
         case io::kDmaCtl: return 0;
         case io::kDebug: return 0;
+        case io::kSndFreq: return uint8_t(sndFreq_);
+        case io::kSndFreq + 1: return uint8_t(sndFreq_ >> 8);
+        case io::kSndVol: return sndVol_;
+        case io::kSndLen: return sndLen_;
+        case io::kSndDecay: return sndDecay_;
         default: return 0xFF;
     }
 }
@@ -252,6 +286,20 @@ void Machine::store(uint16_t addr, uint8_t value) {
         case io::kDmaLen + 1: dmaLen_ = uint16_t((dmaLen_ & 0x00FF) | (value << 8)); break;
         case io::kDmaCtl: runDma(value); break;
         case io::kDebug: debugOut_ += char(value); break;
+        case io::kSndFreq: sndFreq_ = uint16_t((sndFreq_ & 0xFF00) | value); break;
+        case io::kSndFreq + 1: sndFreq_ = uint16_t((sndFreq_ & 0x00FF) | (value << 8)); break;
+        case io::kSndVol:
+            sndVol_ = value & 0x0F;
+            sndDecayCount_ = 0;
+            break;
+        case io::kSndDecay:
+            sndDecay_ = value;
+            sndDecayCount_ = 0;
+            break;
+        case io::kSndLen:
+            if (sndLen_ == 0) sndPhase_ = 0;
+            sndLen_ = value;
+            break;
         default: break;
     }
 }
@@ -267,6 +315,12 @@ void Machine::runDma(uint8_t command) {
     }
     dmaStall_ += int(len) * (command == 1 ? 2 : 1);
     dmaActive_ = false;
+}
+
+std::vector<int16_t> Machine::takeAudio() {
+    std::vector<int16_t> out;
+    out.swap(audio_);
+    return out;
 }
 
 std::string Machine::takeDebugOutput() {

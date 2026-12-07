@@ -13,29 +13,26 @@
 
 namespace fs = std::filesystem;
 
-namespace {
-
-std::string uniquePath(const std::string& cartPath, const std::string& label, std::time_t when) {
+std::string nextSiblingPath(const std::string& cartPath, const std::string& label, const std::string& extension,
+                            std::time_t when) {
     const fs::path cart(cartPath);
     char stamp[32];
     std::strftime(stamp, sizeof stamp, "%Y-%m-%d-%H%M%S", std::localtime(&when));
     const std::string base = cart.stem().string() + label + "-" + stamp;
     std::error_code ec;
-    fs::path candidate = cart.parent_path() / (base + ".png");
+    fs::path candidate = cart.parent_path() / (base + extension);
     for (int n = 2; fs::exists(candidate, ec); ++n) {
-        candidate = cart.parent_path() / (base + "-" + std::to_string(n) + ".png");
+        candidate = cart.parent_path() / (base + "-" + std::to_string(n) + extension);
     }
     return candidate.string();
 }
 
-}  // namespace
-
 std::string nextScreenshotPath(const std::string& cartPath, std::time_t when) {
-    return uniquePath(cartPath, "", when);
+    return nextSiblingPath(cartPath, "", ".png", when);
 }
 
 std::string nextTilesPath(const std::string& cartPath, std::time_t when) {
-    return uniquePath(cartPath, "-tiles", when);
+    return nextSiblingPath(cartPath, "-tiles", ".png", when);
 }
 
 std::vector<uint32_t> tileSheet(const std::function<uint8_t(uint16_t)>& peek) {

@@ -16,6 +16,9 @@
 #include "listing.h"
 #include "panel_layout.h"
 #include "screenshot.h"
+#include "sound_view.h"
+#include "sound_recorder.h"
+#include "wav.h"
 #include "tile_inspector.h"
 
 namespace {
@@ -59,6 +62,19 @@ bool App::init() {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER) != 0) {
         std::fprintf(stderr, "cobble: SDL_Init failed: %s\n", SDL_GetError());
         return false;
+    }
+    if (options_.quitAfterFrames < 0) {
+        // Sound is optional: without a usable device the games run silently.
+        SDL_AudioSpec want{};
+        want.freq = cobble::kSampleRate;
+        want.format = AUDIO_S16SYS;
+        want.channels = 1;
+        want.samples = 512;
+        if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
+            audio_ = SDL_OpenAudioDevice(nullptr, 0, &want, nullptr, 0);  // no callback: samples are queued
+            if (audio_) SDL_PauseAudioDevice(audio_, 0);
+        }
+        if (!audio_) std::fprintf(stderr, "cobble: no sound: %s\n", SDL_GetError());
     }
     const int scale = std::clamp(options_.scale, 1, 8);
     window_ = SDL_CreateWindow("Cobble", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, cobble::kScreenWidth * scale,
@@ -111,6 +127,8 @@ void App::shutdown() {
         ImGui::DestroyContext();
     }
     if (controller_) SDL_GameControllerClose(controller_);
+    if (audio_) SDL_CloseAudioDevice(audio_);
+    audio_ = 0;
     if (screen_) SDL_DestroyTexture(screen_);
     if (renderer_) SDL_DestroyRenderer(renderer_);
     if (window_) SDL_DestroyWindow(window_);
@@ -124,6 +142,7 @@ void App::shutdown() {
 int App::run() {
     if (!init()) return 1;
     if (!options_.cartPath.empty() && !openCartridge(options_.cartPath) && options_.quitAfterFrames >= 0) return 1;
+    if (!options_.wavPath.empty() && !startSoundRecording(options_.wavPath)) return 1;
 
     int exitCode = 0;
     lastCounter_ = SDL_GetPerformanceCounter();
@@ -153,6 +172,7 @@ int App::run() {
             emulate(dt);
         }
         collectDebugOutput();
+        playAudio();
 
         SDL_UpdateTexture(screen_, nullptr, machine_.frame().data(), cobble::kScreenWidth * 4);
 
@@ -173,11 +193,13 @@ int App::run() {
             (!machine_.hasCartridge() || machine_.framesCompleted() >= uint64_t(options_.quitAfterFrames)) &&
             ImGui::GetFrameCount() > 3) {
             if (!options_.screenshotPath.empty() && !saveWindowBmp(options_.screenshotPath)) exitCode = 1;
+            if (!options_.wavPath.empty() && !stopSoundRecording()) exitCode = 1;
             if (machine_.cpu.faulted) exitCode = 3;
             running_ = false;
         }
         SDL_RenderPresent(renderer_);
     }
+    if (recorder_.active()) stopSoundRecording();  // closed with a recording running: keep it
     return exitCode;
 }
 
@@ -307,7 +329,9 @@ bool App::runOneFrame() {
     watchLine_[1].clear();
     syncBreakpoints();
     machine_.setPad(readPad());
-    if (!machine_.runFrame()) {
+    const bool finished = machine_.runFrame();
+    collectAudio();
+    if (!finished) {
         onStop();
         return false;
     }
@@ -333,6 +357,7 @@ void App::stepOne() {
     syncBreakpoints();
     machine_.setPad(readPad());
     machine_.stepInstruction();
+    collectAudio();
     noteWatchHit();
     noteStop();
 }
@@ -382,6 +407,81 @@ const SymbolTable* App::runningSymbols() const {
                : nullptr;
 }
 
+// Takes the sound the console has made since the last call, for the speakers and for a recording. Called
+// after every run of the console, so a recording holds exactly what it made whether it ran freely or
+// was stepped, and whether or not there are speakers or the sound is switched on.
+void App::collectAudio() {
+    const std::vector<int16_t> samples = machine_.takeAudio();
+    std::string error;
+    if (!recorder_.feed(samples, error)) {
+        // The recording has ended with what it holds kept in the file; the console carries on.
+        const RecordingNotice n = describeEndedEarly(recorder_.path(), recorder_.samples(), error, cobble::kSampleRate);
+        message_ = n.message;
+        messageDetail_ = n.detail;
+        messageIsError_ = n.isError;
+        std::fprintf(stderr, "cobble: %s\n", messageDetail_.c_str());
+    }
+    pendingAudio_.insert(pendingAudio_.end(), samples.begin(), samples.end());
+}
+
+// Sends the sound collected since the last call to the speakers. A short head start of silence keeps the
+// device from running dry between frames; sound that piles up (the window was busy) is dropped rather
+// than played late.
+void App::playAudio() {
+    const std::vector<int16_t> samples = std::move(pendingAudio_);
+    pendingAudio_.clear();
+    if (!audio_) return;
+    if (paused_ || !soundOn_ || !machine_.hasCartridge()) {
+        silenceAudio();
+        return;
+    }
+    if (samples.empty()) return;
+    const Uint32 queued = SDL_GetQueuedAudioSize(audio_) / sizeof(int16_t);
+    if (queued > 4 * cobble::kSamplesPerFrame) return;
+    if (queued == 0) {
+        const std::vector<int16_t> lead(2 * cobble::kSamplesPerFrame, 0);
+        SDL_QueueAudio(audio_, lead.data(), Uint32(lead.size() * sizeof(int16_t)));
+    }
+    SDL_QueueAudio(audio_, samples.data(), Uint32(samples.size() * sizeof(int16_t)));
+}
+
+// Starts a recording: the WAV file is created now, next to the cartridge or at `path`, so a folder that
+// can't be written to shows up at once, and each sample goes into it as it is made.
+bool App::startSoundRecording(const std::string& path) {
+    if (recorder_.recording()) return true;
+    const std::string target = path.empty() ? nextSoundPath(cartPath_.empty() ? "cobble" : cartPath_, std::time(nullptr)) : path;
+    std::string error;
+    if (!recorder_.start(target, cobble::kSampleRate, error)) {
+        message_ = "Could not start recording sound: " + error;
+        messageDetail_ = "Could not create " + target + ":\n" + error;
+        messageIsError_ = true;
+        std::fprintf(stderr, "cobble: %s\n", messageDetail_.c_str());
+        return false;
+    }
+    message_ = "Recording sound to " + std::filesystem::path(target).filename().string();
+    messageDetail_ = "Everything the console plays from now on, stepping included, goes into " + target +
+                     " until you stop (File > Stop recording sound).";
+    messageIsError_ = false;
+    return true;
+}
+
+// Ends a recording (also one that ended early because the file filled up) and says what the file holds.
+// A recording that caught no sound leaves no file. Returns true if the file is complete and has sound in it.
+bool App::stopSoundRecording() {
+    if (!recorder_.active()) return true;
+    const SoundRecorder::Result r = recorder_.finish();
+    const RecordingNotice n = describeFinished(r, cobble::kSampleRate);
+    message_ = n.message;
+    messageDetail_ = n.detail;
+    messageIsError_ = n.isError;
+    std::fprintf(stderr, "cobble: %s\n", messageDetail_.c_str());
+    return r.saved && r.error.empty();
+}
+
+void App::silenceAudio() {
+    if (audio_) SDL_ClearQueuedAudio(audio_);
+}
+
 void App::collectDebugOutput() {
     const std::string out = machine_.takeDebugOutput();
     if (out.empty()) return;
@@ -420,6 +520,7 @@ void App::installCartridge(const cobble::Cartridge& cart, const std::string& pat
         machine_.setSpritesHidden(false);
     }
     machine_.insertCartridge(cart);
+    silenceAudio();
     marks_.reset(machine_);
     watchLine_[0].clear();
     watchLine_[1].clear();
@@ -629,6 +730,7 @@ void App::setSpritesHidden(bool hidden) {
 void App::reset() {
     if (!machine_.hasCartridge()) return;
     machine_.reset();
+    silenceAudio();
     marks_.reset(machine_);
     watchLine_[0].clear();
     watchLine_[1].clear();
@@ -714,6 +816,14 @@ void App::drawMenuBar() {
         if (ImGui::MenuItem("Reload", nullptr, false, !reloadPath.empty())) openCartridge(std::string(reloadPath));
         if (ImGui::MenuItem("Save screenshot", "F12", false, cart)) saveScreenshot();
         if (ImGui::MenuItem("Save tiles as PNG", nullptr, false, cart)) saveTiles();
+        if (!recorder_.recording()) {
+            if (ImGui::MenuItem("Record sound as WAV", nullptr, false, cart)) startSoundRecording();
+        } else {
+            char label[64];
+            std::snprintf(label, sizeof label, "Stop recording sound and save (%.1f s)",
+                          double(recorder_.samples()) / cobble::kSampleRate);
+            if (ImGui::MenuItem(label)) stopSoundRecording();
+        }
         if (ImGui::MenuItem("Eject", nullptr, false, cart || source_.active())) {
             machine_.ejectCartridge();
             breakpoints_.clear();
@@ -735,6 +845,7 @@ void App::drawMenuBar() {
     if (ImGui::BeginMenu("Console")) {
         if (ImGui::MenuItem("Pause", "F5", paused_)) setPaused(!paused_);
         if (ImGui::MenuItem("Reset", "Ctrl+R", false, cart)) reset();
+        ImGui::MenuItem("Sound", nullptr, &soundOn_, audio_ != 0);
         ImGui::Separator();
         if (ImGui::MenuItem("Step frame", "F6", false, cart && paused_)) stepFrame();
         if (ImGui::MenuItem("Step instruction", "F7", false, cart && paused_)) stepOne();
@@ -1037,6 +1148,12 @@ void App::drawCpuWindow() {
                 static_cast<unsigned long long>(machine_.framesCompleted()));
     ImGui::Text("%s%s%s", c.halted ? "HALT  " : "", machine_.irqPending() ? "vblank pending  " : "",
                 c.faulted ? "FAULTED" : "");
+    // The sound channel, dimmed while nothing can be heard; it is read live, so it follows every step.
+    const SoundView sound = describeSound(machine_);
+    if (!sound.audible) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextUnformatted(sound.levels.c_str());
+    ImGui::TextUnformatted(sound.status.c_str());
+    if (!sound.audible) ImGui::PopStyleColor();
     // What the last watched write did (two lines, always there so the panel keeps its height).
     ImGui::PushStyleColor(ImGuiCol_Text, kBreakpointColour);
     ImGui::TextUnformatted(watchLine_[0].empty() ? " " : watchLine_[0].c_str());

@@ -221,6 +221,52 @@ TEST_CASE("orchard: an apple counts as caught when its middle is over the basket
     }
 }
 
+namespace {
+
+// What the sound channel is doing, from the registers and the audio since the last call.
+struct Heard {
+    bool sounding = false;
+    int pitch = 0;
+};
+
+Heard listen(Orchard& g, int frames) {
+    g.m->takeAudio();
+    g.frames(frames);
+    Heard h;
+    for (int16_t v : g.m->takeAudio()) h.sounding |= v != 0;
+    h.pitch = g.m->peek(cobble::io::kSndFreq) | (g.m->peek(cobble::io::kSndFreq + 1) << 8);
+    return h;
+}
+
+}  // namespace
+
+TEST_CASE("orchard: it is silent until an apple is caught, then plays a short catch sound") {
+    Orchard g;
+    CHECK_FALSE(listen(g, 5).sounding);  // the title screen
+    g.pressStart();
+    CHECK_FALSE(listen(g, 40).sounding);  // nothing has been caught yet
+
+    g.dropApple(100, g.basketX());
+    const Heard caught = listen(g, 5);
+    REQUIRE(g.score() == 1);
+    CHECK(caught.sounding);
+    CHECK(caught.pitch == 988);
+    CHECK(g.m->peek(cobble::io::kSndDecay) == 1);
+
+    CHECK(listen(g, 3).sounding);  // still playing a few frames later...
+    g.frames(8);                   // ...and over a few frames after that: it is a short sound
+    CHECK_FALSE(listen(g, 10).sounding);
+    CHECK(g.m->peek(cobble::io::kSndLen) == 0);
+}
+
+TEST_CASE("orchard: a missed apple makes no sound") {
+    Orchard g;
+    g.pressStart();
+    g.dropApple(100, g.basketX() + 40);
+    CHECK_FALSE(listen(g, 30).sounding);
+    CHECK(g.var("misses") == 1);
+}
+
 TEST_CASE("orchard: the score is shown at the top and carries between digits") {
     Orchard g;
     g.pressStart();
@@ -437,4 +483,63 @@ TEST_CASE("orchard: a write watch on state stops on the instruction that starts 
     CHECK(g.m->watchHit()->oldValue == 0);
     CHECK(g.m->watchHit()->newValue == 1);
     CHECK(g.var("state") == 1);
+}
+
+namespace {
+
+// Plays a short game with a catch in it, running the console in the given way, and returns every sample
+// it made. Whatever the way, the console is given the same buttons at the same frames.
+enum class Run { Frames, Instructions, BreakpointStops };
+
+std::vector<int16_t> playWithCatch(Run how) {
+    Orchard g;
+    std::vector<int16_t> sound;
+    auto take = [&] {
+        const std::vector<int16_t> made = g.m->takeAudio();
+        sound.insert(sound.end(), made.begin(), made.end());
+    };
+    int stops = 0;
+    if (how == Run::BreakpointStops) g.m->setBreakpoints({g.sym("play_catch")});
+    auto frames = [&](int n, uint8_t pad) {
+        g.m->setPad(pad);
+        for (int i = 0; i < n; ++i) {
+            const uint64_t target = g.m->framesCompleted() + 1;
+            if (how == Run::Frames) {
+                g.m->runFrame();
+                take();
+            } else if (how == Run::Instructions) {
+                while (g.m->framesCompleted() < target) {
+                    g.m->stepInstruction();
+                    take();
+                }
+            } else {
+                while (!g.m->runFrame()) {  // stopped at the breakpoint: look, then carry on
+                    ++stops;
+                    take();
+                    g.m->stepOverBreakpoint();
+                }
+                take();
+            }
+        }
+        REQUIRE_FALSE(g.m->cpu.faulted);
+    };
+    frames(3, cobble::kPadStart);
+    frames(1, 0);
+    g.dropApple(100, g.basketX());
+    frames(30, 0);
+    REQUIRE(g.score() == 1);
+    if (how == Run::BreakpointStops) REQUIRE(stops == 1);  // the catch was a stop in the middle of a frame
+    return sound;
+}
+
+}  // namespace
+
+TEST_CASE("orchard: stepping through frames gives the same sound samples as running them") {
+    const std::vector<int16_t> running = playWithCatch(Run::Frames);
+    bool heard = false;
+    for (int16_t v : running) heard |= v != 0;
+    REQUIRE(heard);  // the catch is in there, so equal means something
+
+    CHECK(playWithCatch(Run::Instructions) == running);
+    CHECK(playWithCatch(Run::BreakpointStops) == running);
 }
