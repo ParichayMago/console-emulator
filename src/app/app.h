@@ -3,6 +3,7 @@
 
 #include <SDL.h>
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,11 @@ private:
     void reset();
     void setWindowScale(int scale);
 
+    enum Panel { kPanelCpu, kPanelConsole, kPanelCartridge, kPanelAbout, kPanelCount };
+    bool* panelFlag(Panel panel);
+    void keepPanelClear(Panel panel);
+    float panelTextWidth(float widest) const;
+
     void drawUi();
     void drawMenuBar();
     void drawStatusBar();
@@ -81,6 +87,12 @@ private:
     bool showConsole_ = false;
     bool showCartridge_ = false;
     bool showAbout_ = false;
+    struct PanelState {
+        bool wasOpen = false;
+        bool placed = false;  // checked against the other open panels since it was opened
+        float x = 0, y = 0, w = 0, h = 0;
+    };
+    std::array<PanelState, kPanelCount> panels_{};
     bool scrollConsole_ = false;
     std::string console_;
     FileBrowser browser_;

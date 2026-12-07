@@ -9,13 +9,16 @@
 #include "imgui.h"
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_sdlrenderer2.h"
+#include "imgui_internal.h"
 #include "isa.h"
+#include "panel_layout.h"
 #include "screenshot.h"
 
 namespace {
 
 constexpr double kFrameSeconds = 1.0 / cobble::kFramesPerSecond;
 constexpr size_t kMaxConsoleBytes = 64 * 1024;
+constexpr float kPanelMargin = 10;  // gap between panels and the edges of the window
 const ImVec4 kErrorColour(1.0f, 0.45f, 0.4f, 1.0f);
 const ImVec4 kWarnColour(1.0f, 0.8f, 0.3f, 1.0f);
 
@@ -364,6 +367,12 @@ void App::setWindowScale(int scale) {
 void App::drawUi() {
     drawMenuBar();
     drawStatusBar();
+    for (int i = 0; i < kPanelCount; ++i) {
+        PanelState& p = panels_[size_t(i)];
+        const bool open = *panelFlag(Panel(i));
+        if (open && !p.wasOpen) p.placed = false;  // just opened: find it a free spot
+        p.wasOpen = open;
+    }
     if (showCpu_) drawCpuWindow();
     if (showConsole_) drawConsoleWindow();
     if (showCartridge_) drawCartridgeWindow();
@@ -479,11 +488,64 @@ void App::drawScreen() {
     SDL_RenderCopyF(renderer_, screen_, nullptr, &dst);
 }
 
+bool* App::panelFlag(Panel panel) {
+    switch (panel) {
+        case kPanelCpu: return &showCpu_;
+        case kPanelConsole: return &showConsole_;
+        case kPanelCartridge: return &showCartridge_;
+        default: return &showAbout_;
+    }
+}
+
+// Called right after ImGui::Begin of a panel. When the panel has just been opened, moves it off any
+// other open panel (keeping where it was if that covers nothing), then remembers where it is.
+void App::keepPanelClear(Panel panel) {
+    PanelState& p = panels_[size_t(panel)];
+    const ImGuiWindow* win = ImGui::GetCurrentWindowRead();
+    // An auto-sized panel shown for the first time is invisible for a frame while ImGui measures it;
+    // place it once its size is known.
+    if (!p.placed && !win->Hidden) {
+        std::vector<PanelRect> others;
+        for (int i = 0; i < kPanelCount; ++i) {
+            const PanelState& o = panels_[size_t(i)];
+            if (i != panel && *panelFlag(Panel(i)) && o.w > 0) others.push_back({o.x, o.y, o.w, o.h});
+        }
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        const PanelRect area{vp->Pos.x + kPanelMargin, vp->Pos.y + menuHeight_ + kPanelMargin,
+                             vp->Size.x - 2 * kPanelMargin, vp->Size.y - menuHeight_ - statusHeight_ - 2 * kPanelMargin};
+        const ImVec2 pos = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
+        const PanelPos best = placePanel(area, size.x, size.y, {pos.x, pos.y}, others);
+        if (best.x != pos.x || best.y != pos.y) ImGui::SetWindowPos(ImVec2(best.x, best.y));
+        p.placed = true;
+    }
+    const ImVec2 pos = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
+    p.x = pos.x;
+    p.y = pos.y;
+    p.w = size.x;
+    p.h = size.y;
+}
+
+// Width for a panel's text: as wide as its widest line, but never wider than the window allows
+// (beyond that it wraps).
+float App::panelTextWidth(float widest) const {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float limit = vp->Size.x - 2 * kPanelMargin - 2 * ImGui::GetStyle().WindowPadding.x;
+    return std::max(1.0f, std::min(widest, limit)) + 1.0f;  // +1: rounding must not wrap the widest line
+}
+
 void App::drawCpuWindow() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x - 370, vp->Pos.y + menuHeight_ + 10), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(360, 440), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("CPU", &showCpu_)) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    // Wide enough for the longest disassembly line, tall enough for the registers and 16 lines.
+    const float width = ImGui::CalcTextSize("> 0000  00 00 00 00  ST [w0+255], r7").x + 2 * style.WindowPadding.x +
+                        style.ScrollbarSize + ImGui::GetFontSize();
+    const float height = ImGui::GetFrameHeightWithSpacing() * 2 + ImGui::GetTextLineHeightWithSpacing() * 24;
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x - width - kPanelMargin, vp->Pos.y + menuHeight_ + kPanelMargin),
+                            ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_FirstUseEver);
+    const bool visible = ImGui::Begin("CPU", &showCpu_);
+    keepPanelClear(kPanelCpu);
+    if (!visible) {
         ImGui::End();
         return;
     }
@@ -534,16 +596,24 @@ void App::drawCpuWindow() {
 }
 
 void App::drawConsoleWindow() {
+    const char* hint = "bytes the game writes to the DEBUG register ($FF20)";
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + 10, vp->Pos.y + vp->Size.y - statusHeight_ - 250), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(420, 240), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Debug output", &showConsole_)) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float width = ImGui::CalcTextSize("Clear").x + 2 * style.FramePadding.x + style.ItemSpacing.x +
+                        ImGui::CalcTextSize(hint).x + 2 * style.WindowPadding.x + 2;
+    const float height = ImGui::GetTextLineHeightWithSpacing() * 14;
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + kPanelMargin, vp->Pos.y + vp->Size.y - statusHeight_ - height - kPanelMargin),
+                            ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_FirstUseEver);
+    const bool visible = ImGui::Begin("Debug output", &showConsole_);
+    keepPanelClear(kPanelConsole);
+    if (!visible) {
         ImGui::End();
         return;
     }
     if (ImGui::Button("Clear")) console_.clear();
     ImGui::SameLine();
-    ImGui::TextDisabled("bytes the game writes to the DEBUG register ($FF20)");
+    ImGui::TextDisabled("%s", hint);
     if (ImGui::BeginChild("log", ImVec2(0, 0), ImGuiChildFlags_Borders)) {
         ImGui::TextUnformatted(console_.data(), console_.data() + console_.size());
         if (scrollConsole_) ImGui::SetScrollHereY(1.0f);
@@ -554,37 +624,61 @@ void App::drawConsoleWindow() {
 }
 
 void App::drawCartridgeWindow() {
-    ImGui::SetNextWindowSize(ImVec2(420, 200), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Cartridge", &showCartridge_)) {
-        ImGui::End();
-        return;
-    }
+    // Lines and their colours; the panel sizes itself to the widest one.
+    std::vector<std::pair<ImVec4, std::string>> lines;
+    const ImVec4 normal = ImGui::GetStyleColorVec4(ImGuiCol_Text);
     if (!machine_.hasCartridge()) {
-        ImGui::TextUnformatted("No cartridge loaded.");
+        lines.push_back({normal, "No cartridge loaded."});
     } else {
-        ImGui::Text("Title: %s", machine_.title().empty() ? "(none)" : machine_.title().c_str());
-        ImGui::TextWrapped("File: %s", cartPath_.c_str());
-        ImGui::Text("Reset vector: $%04X   vblank vector: $%04X", machine_.peek(0) | (machine_.peek(1) << 8),
-                    machine_.peek(2) | (machine_.peek(3) << 8));
-        if (cartWarnings_.empty()) {
-            ImGui::TextUnformatted("Header OK.");
-        } else {
-            for (const std::string& w : cartWarnings_) ImGui::TextColored(kWarnColour, "Warning: %s", w.c_str());
+        char vectors[96];
+        std::snprintf(vectors, sizeof vectors, "Reset vector: $%04X   vblank vector: $%04X",
+                      machine_.peek(0) | (machine_.peek(1) << 8), machine_.peek(2) | (machine_.peek(3) << 8));
+        lines.push_back({normal, "Title: " + (machine_.title().empty() ? std::string("(none)") : machine_.title())});
+        lines.push_back({normal, "File: " + cartPath_});
+        lines.push_back({normal, vectors});
+        if (cartWarnings_.empty()) lines.push_back({normal, "Header OK."});
+        for (const std::string& w : cartWarnings_) lines.push_back({kWarnColour, "Warning: " + w});
+    }
+    float widest = 0;
+    for (const auto& line : lines) widest = std::max(widest, ImGui::CalcTextSize(line.second.c_str()).x);
+
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + kPanelMargin, vp->Pos.y + menuHeight_ + kPanelMargin), ImGuiCond_FirstUseEver);
+    const bool visible = ImGui::Begin("Cartridge info", &showCartridge_, ImGuiWindowFlags_AlwaysAutoResize);
+    keepPanelClear(kPanelCartridge);
+    if (visible) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + panelTextWidth(widest));
+        for (const auto& line : lines) {
+            ImGui::PushStyleColor(ImGuiCol_Text, line.first);
+            ImGui::TextUnformatted(line.second.c_str());
+            ImGui::PopStyleColor();
         }
+        ImGui::PopTextWrapPos();
     }
     ImGui::End();
 }
 
 void App::drawAboutWindow() {
-    ImGui::SetNextWindowSize(ImVec2(420, 300), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Controls and about", &showAbout_)) {
-        ImGui::End();
-        return;
+    const char* title = "Cobble emulator";
+    const char* specs = "192x128, 16 colours, 3.84 MHz. Spec: docs/cobble.md";
+    const float widest = std::max({ImGui::CalcTextSize(title).x, ImGui::CalcTextSize(specs).x,
+                                   ImGui::CalcTextSize(kControlsHelp).x});
+
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x - kPanelMargin, vp->Pos.y + vp->Size.y - statusHeight_ - kPanelMargin),
+                            ImGuiCond_FirstUseEver, ImVec2(1, 1));
+    const bool visible = ImGui::Begin("Controls and about", &showAbout_, ImGuiWindowFlags_AlwaysAutoResize);
+    keepPanelClear(kPanelAbout);
+    if (visible) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + panelTextWidth(widest));
+        ImGui::TextUnformatted(title);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextUnformatted(specs);
+        ImGui::PopStyleColor();
+        ImGui::Separator();
+        ImGui::TextUnformatted(kControlsHelp);
+        ImGui::PopTextWrapPos();
     }
-    ImGui::TextUnformatted("Cobble emulator");
-    ImGui::TextDisabled("192x128, 16 colours, 3.84 MHz. Spec: docs/cobble.md");
-    ImGui::Separator();
-    ImGui::TextUnformatted(kControlsHelp);
     ImGui::End();
 }
 
