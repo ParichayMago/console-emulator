@@ -4,7 +4,9 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
+#include <vector>
 
 class FileWatcher {
 public:
@@ -18,8 +20,11 @@ public:
     void stop();
     const std::string& path() const { return path_; }
 
+    // By default a file that is missing is waited for rather than reported. With this on, a file
+    // that has disappeared (and stayed away for the settle time) counts as a change too.
+    void setReportRemoval(bool report) { reportRemoval_ = report; }
+
     // Call regularly with a monotonic time in seconds. Returns true once for each settled change.
-    // A file that is missing is waited for rather than reported.
     bool poll(double now);
 
 private:
@@ -43,4 +48,29 @@ private:
     double pendingSince_ = 0;
     double lastPoll_ = 0;
     bool polledOnce_ = false;
+    bool reportRemoval_ = false;
+};
+
+// Watches several files at once (a program and everything it includes). A file that is deleted
+// counts as a change, since the program no longer builds without it.
+class FileSetWatcher {
+public:
+    explicit FileSetWatcher(double pollInterval = 0.25, double settleTime = 0.3)
+        : pollInterval_(pollInterval), settleTime_(settleTime) {}
+
+    // Watches exactly these files; the current state of each counts as already seen.
+    void watch(const std::vector<std::string>& paths);
+    // Watches exactly these files, but a file that was already watched keeps what has been seen of
+    // it, so a change that happened while the caller was busy is still reported.
+    void update(const std::vector<std::string>& paths);
+    void stop() { watchers_.clear(); }
+    bool empty() const { return watchers_.empty(); }
+
+    // True once when any watched file has a settled change.
+    bool poll(double now);
+
+private:
+    double pollInterval_;
+    double settleTime_;
+    std::map<std::string, FileWatcher> watchers_;
 };

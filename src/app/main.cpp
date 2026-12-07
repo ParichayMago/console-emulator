@@ -6,6 +6,8 @@
 #include <string>
 
 #include "app.h"
+#include "assembler.h"
+#include "cart_path.h"
 #include "cartridge.h"
 #include "machine.h"
 
@@ -13,9 +15,10 @@ namespace {
 
 void usage(FILE* to) {
     std::fprintf(to,
-                 "usage: cobble [options] [cartridge.cob]\n"
+                 "usage: cobble [options] [cartridge.cob | game.asm]\n"
                  "\n"
-                 "Opens the Cobble emulator window, optionally with a cartridge loaded.\n"
+                 "Opens the Cobble emulator window, optionally with a cartridge loaded. A .asm file is\n"
+                 "assembled and run, and assembled again whenever it or a file it includes is saved.\n"
                  "\n"
                  "options:\n"
                  "  --debug            open the CPU and debug output windows\n"
@@ -39,7 +42,15 @@ bool parseInt(const char* s, int& out) {
 int runHeadless(const AppOptions& opt) {
     cobble::Cartridge cart;
     std::string error;
-    if (!cobble::loadCartridgeFile(opt.cartPath, cart, error)) {
+    if (isAssemblySource(opt.cartPath)) {
+        const cobble::CartridgeBuild build = cobble::buildCartridgeFromSource(opt.cartPath);
+        for (const std::string& e : build.errors) std::fprintf(stderr, "%s\n", e.c_str());
+        if (!build.ok) return 1;
+        if (!cobble::parseCartridge(build.file, cart, error)) {
+            std::fprintf(stderr, "cobble: %s\n", error.c_str());
+            return 1;
+        }
+    } else if (!cobble::loadCartridgeFile(opt.cartPath, cart, error)) {
         std::fprintf(stderr, "cobble: %s\n", error.c_str());
         return 1;
     }

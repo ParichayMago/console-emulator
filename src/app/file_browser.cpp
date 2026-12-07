@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <system_error>
 
+#include "cart_path.h"
 #include "imgui.h"
 
 namespace fs = std::filesystem;
@@ -13,7 +14,8 @@ namespace fs = std::filesystem;
 namespace {
 const char* kPopupId = "Open cartridge";
 
-bool hasCobExtension(const std::string& name) {
+bool hasOpenableExtension(const std::string& name) {
+    if (isAssemblySource(name)) return true;
     if (name.size() < 4) return false;
     std::string ext = name.substr(name.size() - 4);
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
@@ -49,7 +51,7 @@ void FileBrowser::refresh() {
         if (name.empty() || name[0] == '.') continue;
         std::error_code ec2;
         const bool isDir = it->is_directory(ec2);
-        if (!isDir && !showAll_ && !hasCobExtension(name)) continue;
+        if (!isDir && !showAll_ && !hasOpenableExtension(name)) continue;
         entries_.push_back({name, isDir});
     }
     if (ec) error_ = "Cannot list " + dir_ + ": " + ec.message();
@@ -95,7 +97,7 @@ bool FileBrowser::draw(std::string& path) {
                 }
             }
         }
-        if (entries_.empty()) ImGui::TextDisabled(showAll_ ? "(empty folder)" : "(no .cob files here)");
+        if (entries_.empty()) ImGui::TextDisabled(showAll_ ? "(empty folder)" : "(no .cob or .asm files here)");
     }
     ImGui::EndChild();
     if (!enterDir.empty()) changeDir(enterDir);

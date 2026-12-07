@@ -19,6 +19,7 @@ constexpr int64_t kRomEnd = 0xA000;
 constexpr int64_t kRamStart = 0xA000;
 constexpr int64_t kRamEnd = 0xC000;
 constexpr int kMaxIncludeDepth = 16;
+constexpr size_t kMaxErrors = 100;
 
 std::string upper(std::string s) {
     for (char& c : s) c = char(std::toupper(static_cast<unsigned char>(c)));
@@ -33,6 +34,13 @@ std::string lower(std::string s) {
 std::string dirOf(const std::string& path) {
     const size_t slash = path.find_last_of('/');
     return slash == std::string::npos ? "." : path.substr(0, slash == 0 ? 1 : slash);
+}
+
+std::string stem(const std::string& path) {
+    const size_t slash = path.find_last_of('/');
+    std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+    const size_t dot = name.find_last_of('.');
+    return dot == std::string::npos || dot == 0 ? name : name.substr(0, dot);
 }
 
 std::string joinPath(const std::string& dir, const std::string& rel) {
@@ -383,11 +391,12 @@ struct SourceFile {
 
 class Assembler {
 public:
-    AsmResult run(const std::string& source, const std::string& name, const std::string& dir) {
+    AsmResult run(const std::string& source, const std::string& name, const std::string& dir, bool rootIsFile) {
         root_ = std::make_shared<SourceFile>();
         root_->name = name;
         root_->dir = dir;
         splitLines(source, root_->lines);
+        if (rootIsFile) noteDependency(name);
 
         // Layout passes until every symbol keeps its value, then one final pass that emits and reports.
         for (int pass = 0; pass < 8; ++pass) {
@@ -399,6 +408,8 @@ public:
 
         AsmResult res;
         res.errors = errors_;
+        res.diagnostics = diagnostics_;
+        res.dependencies = dependencies_;
         res.ok = errors_.empty();
         res.rom = rom_;
         res.title = title_;
@@ -431,7 +442,8 @@ private:
 
     void processFile(const SourceFile& file, int depth) {
         for (size_t i = 0; i < file.lines.size(); ++i) {
-            where_ = file.name + ":" + std::to_string(i + 1);
+            curFile_ = file.name;
+            curLine_ = int(i + 1);
             try {
                 processLine(file, file.lines[i], depth);
             } catch (const AsmError& e) {
@@ -441,7 +453,13 @@ private:
     }
 
     void report(const std::string& msg) {
-        if (final_ && errors_.size() < 100) errors_.push_back(where_ + ": " + msg);
+        if (!final_ || errors_.size() >= kMaxErrors) return;
+        errors_.push_back(curFile_ + ":" + std::to_string(curLine_) + ": " + msg);
+        diagnostics_.push_back({curFile_, curLine_, msg});
+    }
+
+    void noteDependency(const std::string& path) {
+        if (dependencySet_.insert(path).second) dependencies_.push_back(path);
     }
 
     int64_t& pc() { return inRam_ ? ramPc_ : romPc_; }
@@ -705,9 +723,11 @@ private:
             if (depth >= kMaxIncludeDepth) throw AsmError{"includes nested too deeply"};
             const std::string path = joinPath(file.dir, stringArg(t, from, ".include"));
             const SourceFile& inc = loadInclude(path);
-            const std::string saved = where_;
+            const std::string savedFile = curFile_;
+            const int savedLine = curLine_;
             processFile(inc, depth + 1);
-            where_ = saved;
+            curFile_ = savedFile;
+            curLine_ = savedLine;
         } else if (d == ".incbin") {
             const std::string path = joinPath(file.dir, stringArg(t, from, ".incbin"));
             const std::string& data = loadBinary(path);
@@ -726,6 +746,7 @@ private:
     }
 
     const SourceFile& loadInclude(const std::string& path) {
+        noteDependency(path);
         auto it = includes_.find(path);
         if (it != includes_.end()) return *it->second;
         std::string text;
@@ -739,6 +760,7 @@ private:
     }
 
     const std::string& loadBinary(const std::string& path) {
+        noteDependency(path);
         auto it = binaries_.find(path);
         if (it != binaries_.end()) return it->second;
         std::string data;
@@ -823,10 +845,14 @@ private:
     std::map<std::string, int64_t> symbols_;
     std::set<std::string> definedThisPass_;
     std::vector<std::string> errors_;
+    std::vector<Diagnostic> diagnostics_;
+    std::vector<std::string> dependencies_;
+    std::set<std::string> dependencySet_;
     std::vector<uint8_t> rom_;
     std::vector<bool> written_;
     std::string title_;
-    std::string where_;
+    std::string curFile_;
+    int curLine_ = 0;
     std::string scope_;
     int64_t romPc_ = 0;
     int64_t ramPc_ = kRamStart;
@@ -839,7 +865,7 @@ private:
 
 AsmResult assembleSource(const std::string& source, const std::string& name, const std::string& baseDir) {
     Assembler a;
-    return a.run(source, name, baseDir);
+    return a.run(source, name, baseDir, false);
 }
 
 AsmResult assembleFile(const std::string& path) {
@@ -847,9 +873,33 @@ AsmResult assembleFile(const std::string& path) {
     if (!readFile(path, text)) {
         AsmResult r;
         r.errors.push_back(path + ": cannot read file");
+        r.diagnostics.push_back({path, 0, "cannot read file"});
+        r.dependencies.push_back(path);
         return r;
     }
-    return assembleSource(text, path, dirOf(path));
+    Assembler a;
+    return a.run(text, path, dirOf(path), true);
+}
+
+CartridgeBuild buildCartridgeFromSource(const std::string& path, const std::string& titleOverride) {
+    AsmResult res = assembleFile(path);
+    CartridgeBuild b;
+    b.errors = std::move(res.errors);
+    b.diagnostics = std::move(res.diagnostics);
+    b.dependencies = std::move(res.dependencies);
+    b.symbols = std::move(res.symbols);
+    if (res.ok && res.rom.size() < kMinRomSize) {
+        const std::string msg = "program is empty; it needs at least the reset and vblank vectors";
+        b.errors.push_back(path + ": " + msg);
+        b.diagnostics.push_back({path, 0, msg});
+    } else if (res.ok) {
+        std::string title = titleOverride.empty() ? (res.title.empty() ? stem(path) : res.title) : titleOverride;
+        if (title.size() > kCartTitleSize) title.resize(kCartTitleSize);
+        b.title = title;
+        b.file = buildCartridge(title, res.rom);
+        b.ok = true;
+    }
+    return b;
 }
 
 }  // namespace cobble

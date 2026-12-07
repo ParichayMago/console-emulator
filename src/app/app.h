@@ -9,6 +9,7 @@
 
 #include "file_browser.h"
 #include "file_watcher.h"
+#include "live_source.h"
 #include "recent_files.h"
 #include "machine.h"
 
@@ -40,14 +41,18 @@ private:
     void runOneFrame();
     void collectDebugOutput();
     bool loadCartridge(const std::string& path, std::string* errorOut = nullptr);
+    void installCartridge(const cobble::Cartridge& cart, const std::string& path);
     bool openCartridge(const std::string& path);
+    bool openSource(const std::string& path);
+    void afterBuild(bool initial);
+    void notePausedReload();
     void setPaused(bool paused);
     void reloadChangedCartridge();
     void saveScreenshot();
     void reset();
     void setWindowScale(int scale);
 
-    enum Panel { kPanelCpu, kPanelConsole, kPanelCartridge, kPanelAbout, kPanelCount };
+    enum Panel { kPanelCpu, kPanelConsole, kPanelCartridge, kPanelBuild, kPanelAbout, kPanelCount };
     bool* panelFlag(Panel panel);
     void keepPanelClear(Panel panel);
     float panelTextWidth(float widest) const;
@@ -59,6 +64,7 @@ private:
     void drawCpuWindow();
     void drawConsoleWindow();
     void drawCartridgeWindow();
+    void drawBuildWindow();
     void drawAboutWindow();
     void drawScreen();
     bool saveWindowBmp(const std::string& path);
@@ -90,6 +96,7 @@ private:
     bool showCpu_ = false;
     bool showConsole_ = false;
     bool showCartridge_ = false;
+    bool showBuild_ = false;
     bool showAbout_ = false;
     struct PanelState {
         bool wasOpen = false;
@@ -101,5 +108,9 @@ private:
     std::string console_;
     FileBrowser browser_;
     RecentFiles recent_;
-    FileWatcher watcher_;  // the open cartridge file, reloaded automatically when it changes
+    FileWatcher watcher_;  // the open .cob file, reloaded automatically when it changes
+    LiveSource source_;    // the open .asm file, rebuilt automatically when it or an include changes
+    std::string lastGoodBuildTime_;  // "HH:MM:SS" of the build now running, for the Build errors panel
+    bool buildFailed_ = false;           // the last build of the open source had errors
+    bool buildPanelAutoOpened_ = false;  // the Build errors panel was opened by a failed build, not by the user
 };

@@ -15,6 +15,10 @@ cobble-asm game.asm -o game.cob [--title "My Game"] [--symbols game.sym]
 
 Errors are printed as `file:line: message`, and no cartridge is written if there are any.
 
+The emulator can also open a `.asm` file directly (`cobble game.asm`): it assembles the file itself,
+rebuilds when the file or anything it includes changes, and lists the same errors in a panel. See the
+[README](../README.md#running).
+
 The smallest complete program:
 
 ```

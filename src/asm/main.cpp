@@ -6,7 +6,6 @@
 #include <string>
 
 #include "assembler.h"
-#include "cartridge.h"
 
 namespace {
 
@@ -19,13 +18,6 @@ void usage(FILE* to) {
                  "  --title TEXT   cartridge title (overrides .title; default: input file name)\n"
                  "  --symbols FILE also write every symbol and its value, one per line\n"
                  "  -h, --help     show this help\n");
-}
-
-std::string stem(const std::string& path) {
-    const size_t slash = path.find_last_of('/');
-    std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
-    const size_t dot = name.find_last_of('.');
-    return dot == std::string::npos || dot == 0 ? name : name.substr(0, dot);
 }
 
 }  // namespace
@@ -66,22 +58,15 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    const cobble::AsmResult res = cobble::assembleFile(input);
-    for (const std::string& e : res.errors) std::fprintf(stderr, "%s\n", e.c_str());
-    if (!res.ok) {
-        std::fprintf(stderr, "cobble-asm: %zu error(s), no cartridge written\n", res.errors.size());
+    const cobble::CartridgeBuild build = cobble::buildCartridgeFromSource(input, title);
+    for (const std::string& e : build.errors) std::fprintf(stderr, "%s\n", e.c_str());
+    if (!build.ok) {
+        std::fprintf(stderr, "cobble-asm: %zu error(s), no cartridge written\n", build.errors.size());
         return 1;
     }
-    if (res.rom.size() < cobble::kMinRomSize) {
-        std::fprintf(stderr, "%s: program is empty; it needs at least the reset and vblank vectors\n", input.c_str());
-        return 1;
-    }
-    if (title.empty()) title = res.title.empty() ? stem(input) : res.title;
-    if (title.size() > cobble::kCartTitleSize) title.resize(cobble::kCartTitleSize);
 
-    const std::vector<uint8_t> file = cobble::buildCartridge(title, res.rom);
     std::ofstream out(output, std::ios::binary);
-    out.write(reinterpret_cast<const char*>(file.data()), std::streamsize(file.size()));
+    out.write(reinterpret_cast<const char*>(build.file.data()), std::streamsize(build.file.size()));
     if (!out) {
         std::fprintf(stderr, "cobble-asm: cannot write %s\n", output.c_str());
         return 1;
@@ -89,7 +74,7 @@ int main(int argc, char** argv) {
 
     if (!symbols.empty()) {
         std::ofstream sym(symbols);
-        for (const auto& [name, value] : res.symbols) {
+        for (const auto& [name, value] : build.symbols) {
             char buf[32];
             std::snprintf(buf, sizeof buf, "$%04llX ", static_cast<unsigned long long>(value & 0xFFFF));
             sym << buf << name << "\n";

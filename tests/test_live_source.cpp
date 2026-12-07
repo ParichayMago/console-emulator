@@ -1,0 +1,259 @@
+// Opening a .asm file like a cartridge: building it, rebuilding when it or an include changes, and
+// keeping the last good build when a rebuild fails.
+#include <doctest/doctest.h>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <unistd.h>
+
+#include "assembler.h"
+#include "cart_path.h"
+#include "file_watcher.h"
+#include "live_source.h"
+
+namespace fs = std::filesystem;
+
+namespace {
+
+struct TempDir {
+    fs::path dir = fs::temp_directory_path() / ("cobble_live_test_" + std::to_string(::getpid()));
+    TempDir() { fs::remove_all(dir); fs::create_directories(dir); }
+    ~TempDir() { fs::remove_all(dir); }
+    std::string path(const std::string& name) const { return (dir / name).string(); }
+
+    // Writes a file with a distinct modification time so changes show up on coarse-timestamp file systems.
+    void write(const std::string& name, const std::string& content, int stamp) {
+        fs::create_directories((dir / name).parent_path());
+        std::ofstream(dir / name, std::ios::binary | std::ios::trunc) << content;
+        fs::last_write_time(dir / name, fs::file_time_type(std::chrono::seconds(1'700'000'000 + stamp)));
+    }
+};
+
+const char* kMain =
+    "        .org 0\n"
+    "        .dw main\n"
+    "        .dw main\n"
+    "main:   .include \"sub/player.inc\"\n"
+    "        HALT\n"
+    "        BRA main\n";
+
+// Polls as a running emulator would: a few times a second until `until` seconds have passed.
+bool pollFor(LiveSource& s, double& now, double seconds) {
+    bool built = false;
+    const double end = now + seconds;
+    while (now < end) {
+        now += 0.1;
+        built |= s.poll(now);
+    }
+    return built;
+}
+
+}  // namespace
+
+TEST_CASE("only .asm files are built") {
+    CHECK(isAssemblySource("game.asm"));
+    CHECK(isAssemblySource("/home/me/Game.ASM"));
+    CHECK_FALSE(isAssemblySource("game.cob"));
+    CHECK_FALSE(isAssemblySource("game.asm.cob"));
+    CHECK_FALSE(isAssemblySource(".asm"));
+    CHECK_FALSE(isAssemblySource("asm"));
+}
+
+TEST_CASE("errors in included files are shown relative to the source") {
+    CHECK(relativeToFolderOf("/p/g/game.asm", "/p/g/game.asm") == "game.asm");
+    CHECK(relativeToFolderOf("/p/g/sub/./player.inc", "/p/g/game.asm") == "sub/player.inc");
+    CHECK(relativeToFolderOf("./player.inc", "game.asm") == "player.inc");
+    CHECK(relativeToFolderOf("/lib/common.inc", "/p/g/game.asm") == "/lib/common.inc");
+    CHECK(relativeToFolderOf("../lib/common.inc", "game.asm") == "../lib/common.inc");
+}
+
+TEST_CASE("the assembler reports structured errors and every file it needed") {
+    TempDir t;
+    t.write("game.asm", kMain, 1);
+    t.write("sub/player.inc", "        NOP\n        LD r0, #nowhere\n        .incbin \"missing.bin\"\n", 1);
+    const cobble::AsmResult r = cobble::assembleFile(t.path("game.asm"));
+    REQUIRE_FALSE(r.ok);
+    REQUIRE(r.diagnostics.size() == 2);
+    CHECK(r.diagnostics[0].file == t.path("game.asm").substr(0, t.path("game.asm").size() - 8) + "sub/player.inc");
+    CHECK(r.diagnostics[0].line == 2);
+    CHECK(r.diagnostics[0].message.find("nowhere") != std::string::npos);
+    CHECK(r.diagnostics[1].line == 3);
+    CHECK(r.errors.size() == 2);
+    REQUIRE(r.dependencies.size() == 3);
+    CHECK(r.dependencies[0] == t.path("game.asm"));
+    CHECK(r.dependencies[1] == t.path("sub/player.inc"));
+    CHECK(r.dependencies[2] == t.path("sub/missing.bin"));
+
+    const cobble::AsmResult gone = cobble::assembleFile(t.path("nothing.asm"));
+    REQUIRE_FALSE(gone.ok);
+    REQUIRE(gone.diagnostics.size() == 1);
+    CHECK(gone.diagnostics[0].file == t.path("nothing.asm"));
+    CHECK(gone.dependencies == std::vector<std::string>{t.path("nothing.asm")});
+}
+
+TEST_CASE("a source file becomes a cartridge") {
+    TempDir t;
+    t.write("game.asm", "        .title \"Mine\"\n        .org 0\n        .dw 4\n        .dw 4\n        HALT\n", 1);
+    const cobble::CartridgeBuild b = cobble::buildCartridgeFromSource(t.path("game.asm"));
+    REQUIRE(b.ok);
+    CHECK(b.title == "Mine");
+    cobble::Cartridge cart;
+    std::string error;
+    REQUIRE(cobble::parseCartridge(b.file, cart, error));
+    CHECK(cart.title == "Mine");
+
+    t.write("empty.asm", "; nothing\n", 1);
+    const cobble::CartridgeBuild e = cobble::buildCartridgeFromSource(t.path("empty.asm"));
+    CHECK_FALSE(e.ok);
+    REQUIRE(e.diagnostics.size() == 1);
+    CHECK(e.diagnostics[0].line == 0);
+}
+
+TEST_CASE("saving the source or an include rebuilds; a failed build keeps the last good one") {
+    TempDir t;
+    t.write("game.asm", kMain, 1);
+    t.write("sub/player.inc", "        NOP\n", 1);
+
+    LiveSource s;
+    REQUIRE(s.open(t.path("game.asm")));
+    CHECK(s.hasGoodBuild());
+    const std::vector<uint8_t> first = s.cartridge().rom;
+    double now = 0;
+    CHECK_FALSE(pollFor(s, now, 2));
+
+    SUBCASE("editing the main file") {
+        t.write("game.asm", std::string(kMain) + "        NOP\n", 2);
+        CHECK(pollFor(s, now, 1));
+        CHECK(s.lastBuildSucceeded());
+        CHECK(s.cartridge().rom.size() == first.size() + 1);
+        CHECK_FALSE(pollFor(s, now, 2));  // reported once
+    }
+
+    SUBCASE("editing an included file") {
+        t.write("sub/player.inc", "        NOP\n        NOP\n        NOP\n", 2);
+        CHECK(pollFor(s, now, 1));
+        CHECK(s.lastBuildSucceeded());
+        CHECK(s.cartridge().rom.size() == first.size() + 2);
+    }
+
+    SUBCASE("an error in an include leaves the last good build and lists the error") {
+        t.write("sub/player.inc", "        NOP\n        FROB r1\n", 2);
+        CHECK(pollFor(s, now, 1));
+        CHECK_FALSE(s.lastBuildSucceeded());
+        CHECK(s.hasGoodBuild());
+        CHECK(s.cartridge().rom == first);
+        REQUIRE(s.diagnostics().size() == 1);
+        CHECK(relativeToFolderOf(s.diagnostics()[0].file, s.path()) == "sub/player.inc");
+        CHECK(s.diagnostics()[0].line == 2);
+
+        // Fixing it is picked up even though the file that was fixed is not the one that was edited last.
+        t.write("sub/player.inc", "        NOP\n        NOP\n", 3);
+        CHECK(pollFor(s, now, 1));
+        CHECK(s.lastBuildSucceeded());
+        CHECK(s.diagnostics().empty());
+        CHECK(s.cartridge().rom.size() == first.size() + 1);
+    }
+
+    SUBCASE("a new include is watched from then on") {
+        t.write("sub/more.inc", "        NOP\n", 2);
+        t.write("sub/player.inc", "        .include \"more.inc\"\n", 2);
+        CHECK(pollFor(s, now, 1));
+        REQUIRE(s.lastBuildSucceeded());
+        const size_t size = s.cartridge().rom.size();
+        t.write("sub/more.inc", "        NOP\n        NOP\n", 3);
+        CHECK(pollFor(s, now, 1));
+        CHECK(s.cartridge().rom.size() == size + 1);
+    }
+
+    SUBCASE("a deleted include is an error, and its return fixes it") {
+        fs::remove(t.dir / "sub/player.inc");
+        CHECK(pollFor(s, now, 1));
+        CHECK_FALSE(s.lastBuildSucceeded());
+        CHECK(s.cartridge().rom == first);
+        t.write("sub/player.inc", "        NOP\n", 5);
+        CHECK(pollFor(s, now, 1));
+        CHECK(s.lastBuildSucceeded());
+    }
+
+    SUBCASE("an include that did not exist yet is picked up when it appears") {
+        t.write("game.asm", std::string(kMain) + "        .include \"later.inc\"\n", 2);
+        CHECK(pollFor(s, now, 1));
+        CHECK_FALSE(s.lastBuildSucceeded());
+        t.write("later.inc", "        NOP\n", 3);
+        CHECK(pollFor(s, now, 1));
+        CHECK(s.lastBuildSucceeded());
+    }
+
+    SUBCASE("a binary file the program includes is watched too") {
+        t.write("game.asm", std::string(kMain) + "        .incbin \"data.bin\"\n", 2);
+        t.write("data.bin", "ab", 2);
+        CHECK(pollFor(s, now, 1));
+        REQUIRE(s.lastBuildSucceeded());
+        const size_t size = s.cartridge().rom.size();
+        t.write("data.bin", "abcd", 3);
+        CHECK(pollFor(s, now, 1));
+        CHECK(s.cartridge().rom.size() == size + 2);
+    }
+}
+
+TEST_CASE("a source that does not build at first runs once it is fixed") {
+    TempDir t;
+    t.write("game.asm", "        .org 0\n        .dw 4\n        .dw 4\n        FROB\n", 1);
+    LiveSource s;
+    CHECK_FALSE(s.open(t.path("game.asm")));
+    CHECK_FALSE(s.hasGoodBuild());
+    REQUIRE(s.diagnostics().size() == 1);
+    CHECK(s.diagnostics()[0].line == 4);
+
+    double now = 0;
+    t.write("game.asm", "        .org 0\n        .dw 4\n        .dw 4\n        HALT\n", 2);
+    CHECK(pollFor(s, now, 1));
+    CHECK(s.lastBuildSucceeded());
+    CHECK(s.hasGoodBuild());
+}
+
+TEST_CASE("a source file that is missing is waited for") {
+    TempDir t;
+    LiveSource s;
+    CHECK_FALSE(s.open(t.path("game.asm")));
+    double now = 0;
+    CHECK_FALSE(pollFor(s, now, 1));
+    t.write("game.asm", "        .org 0\n        .dw 4\n        .dw 4\n        HALT\n", 2);
+    CHECK(pollFor(s, now, 1));
+    CHECK(s.lastBuildSucceeded());
+}
+
+TEST_CASE("closing stops the rebuilds") {
+    TempDir t;
+    t.write("game.asm", "        .org 0\n        .dw 4\n        .dw 4\n        HALT\n", 1);
+    LiveSource s;
+    REQUIRE(s.open(t.path("game.asm")));
+    s.close();
+    CHECK_FALSE(s.active());
+    t.write("game.asm", "        .org 0\n        .dw 4\n        .dw 4\n        NOP\n        HALT\n", 2);
+    double now = 0;
+    CHECK_FALSE(pollFor(s, now, 2));
+}
+
+TEST_CASE("a set of files reports a change in any of them, and a removal") {
+    TempDir t;
+    t.write("a", "1", 1);
+    t.write("b", "1", 1);
+    FileSetWatcher w(0.1, 0.3);
+    w.watch({t.path("a"), t.path("b")});
+    double now = 0;
+    auto poll = [&](double seconds) {
+        bool any = false;
+        for (const double end = now + seconds; now < end;) any |= w.poll(now += 0.1);
+        return any;
+    };
+    CHECK_FALSE(poll(1));
+    t.write("b", "22", 2);
+    CHECK(poll(1));
+    CHECK_FALSE(poll(1));
+    fs::remove(t.dir / "a");
+    CHECK(poll(1));
+    CHECK_FALSE(poll(1));
+}

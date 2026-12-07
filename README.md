@@ -47,6 +47,20 @@ build/bin/cobble build/carts/testpic.cob
 Or start `build/bin/cobble` on its own and open a cartridge with **File > Open** (Ctrl+O), or drop a
 `.cob` file on the window.
 
+You can open an assembly source file the same way: `build/bin/cobble mygame.asm`, **File > Open**
+(the browser lists `.asm` files as well as `.cob`), or drop the `.asm` on the window. The emulator
+assembles it and runs the result; no `.cob` file is written. From then on it watches the `.asm` file
+and every file it pulls in with `.include` or `.incbin`, and when you save any of them it assembles
+again and starts the new build from reset (the status bar says `Rebuilt <file> at <time>`).
+
+If the assembler finds errors, the **Build errors** panel (View > Build errors) opens and lists each
+one with its file and line, the file shown relative to the `.asm` you opened (`sub/player.inc:12`).
+The last good build keeps running meanwhile, the status bar turns red, and the next save that
+builds cleanly replaces it and closes the panel again (unless you opened it yourself). If the first
+build already fails, the panel says nothing is running yet and the game starts as soon as you fix
+the errors. The same errors are printed to the terminal the emulator was started from. A file
+that is deleted counts as a change, so a missing include shows up as an error too.
+
 **File > Open recent** lists the last 8 cartridges you opened (however you opened them), newest
 first, and remembers them between runs in `~/.local/share/Cobble/cobble/recent.txt`. A cartridge
 that has been moved or deleted stays in the list greyed out; clicking it removes it.
@@ -56,7 +70,7 @@ folder as the cartridge, named after it and the time, e.g. `testpic-2026-12-07-1
 status bar shows the name. To get a bigger picture for sharing, scale it up with nearest-neighbour
 in an image editor so the pixels stay sharp.
 
-The emulator watches the open cartridge file. When you rebuild it, the new version is loaded and
+For a `.cob` file the emulator watches the cartridge file itself. When you rebuild it, the new version is loaded and
 started from reset by itself, and the status bar says `Reloaded <file> at <time>`. If the new file
 can't be loaded (for example, the build failed half-way), the previous version keeps running, the
 status bar says why (hover over it for details), and the next good build is picked up as usual.
@@ -66,7 +80,7 @@ status bar says why (hover over it for details), and the next good build is pick
 | Arrow keys             | D-pad                                  |
 | Z / X                  | A / B                                  |
 | Right Shift / Enter    | Select / Start                         |
-| Ctrl+O                 | Open a cartridge                       |
+| Ctrl+O                 | Open a cartridge or .asm file          |
 | Ctrl+1 … Ctrl+8        | Open one of the recent cartridges      |
 | Ctrl+R                 | Reset                                  |
 | F12                    | Save the screen as a PNG               |
@@ -90,13 +104,20 @@ Command-line options (`cobble --help`):
 ```
 
 For example, `cobble --headless --frames 60 --screenshot shot.bmp game.cob` checks that a game boots
-and saves what it shows after one second.
+and saves what it shows after one second. The cartridge can be a `.asm` file too; if it has errors
+they are printed and the exit status is 1.
 
 ## Writing a game
 
 ```sh
+build/bin/cobble mygame.asm
+```
+
+and keep the emulator open while you edit: every save rebuilds and restarts the game. To make a
+`.cob` file to share, run the assembler yourself:
+
+```sh
 build/bin/cobble-asm mygame.asm -o mygame.cob
-build/bin/cobble mygame.cob
 ```
 
 Start from `carts/testpic/testpic.asm`: it shows the vectors, setting up tiles and the map with DMA,

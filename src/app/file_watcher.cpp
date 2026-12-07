@@ -34,7 +34,7 @@ bool FileWatcher::poll(double now) {
     lastPoll_ = now;
 
     const Signature current = read();
-    if (current == seen_ || !current.exists) {
+    if (current == seen_ || (!current.exists && !reportRemoval_)) {
         hasPending_ = false;
         return false;
     }
@@ -48,4 +48,31 @@ bool FileWatcher::poll(double now) {
     seen_ = current;
     hasPending_ = false;
     return true;
+}
+
+void FileSetWatcher::watch(const std::vector<std::string>& paths) {
+    watchers_.clear();
+    update(paths);
+}
+
+void FileSetWatcher::update(const std::vector<std::string>& paths) {
+    std::map<std::string, FileWatcher> next;
+    for (const std::string& path : paths) {
+        auto old = watchers_.find(path);
+        if (old != watchers_.end()) {
+            next.emplace(path, std::move(old->second));
+            continue;
+        }
+        FileWatcher w(pollInterval_, settleTime_);
+        w.setReportRemoval(true);
+        w.watch(path);
+        next.emplace(path, std::move(w));
+    }
+    watchers_ = std::move(next);
+}
+
+bool FileSetWatcher::poll(double now) {
+    bool changed = false;
+    for (auto& entry : watchers_) changed |= entry.second.poll(now);
+    return changed;
 }

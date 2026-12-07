@@ -10,6 +10,7 @@
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_sdlrenderer2.h"
 #include "imgui_internal.h"
+#include "cart_path.h"
 #include "isa.h"
 #include "panel_layout.h"
 #include "screenshot.h"
@@ -28,10 +29,12 @@ const char* kControlsHelp =
     "Right Shift: Select    Enter: Start\n"
     "A game controller also works.\n"
     "\n"
-    "Ctrl+O: open cartridge    Ctrl+1..8: open a recent one\n"
+    "Ctrl+O: open a cartridge or .asm file    Ctrl+1..8: open a recent one\n"
     "Ctrl+R: reset\n"
     "F12: save the screen as a PNG next to the cartridge\n"
     "The open cartridge reloads by itself when its file changes.\n"
+    "An open .asm file is rebuilt when it or a file it includes\n"
+    "changes; errors are listed in View > Build errors.\n"
     "F5: pause / continue\n"
     "F6: step one frame    F7: step one instruction (while paused)\n"
     "Ctrl+Q: quit";
@@ -123,7 +126,12 @@ int App::run() {
         const uint64_t now = SDL_GetPerformanceCounter();
         const double dt = double(now - lastCounter_) / double(SDL_GetPerformanceFrequency());
         lastCounter_ = now;
-        if (watcher_.poll(double(now) / double(SDL_GetPerformanceFrequency()))) reloadChangedCartridge();
+        const double clock = double(now) / double(SDL_GetPerformanceFrequency());
+        if (source_.active()) {
+            if (source_.poll(clock)) afterBuild(false);
+        } else if (watcher_.poll(clock)) {
+            reloadChangedCartridge();
+        }
 
         if (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) {
             SDL_Delay(10);
@@ -305,6 +313,13 @@ bool App::loadCartridge(const std::string& path, std::string* errorOut) {
         std::fprintf(stderr, "cobble: %s\n", message_.c_str());
         return false;
     }
+    source_.close();
+    installCartridge(cart, path);
+    watcher_.watch(path);
+    return true;
+}
+
+void App::installCartridge(const cobble::Cartridge& cart, const std::string& path) {
     machine_.insertCartridge(cart);
     cartPath_ = path;
     cartWarnings_ = cart.warnings;
@@ -317,14 +332,12 @@ bool App::loadCartridge(const std::string& path, std::string* errorOut) {
     emulatedFps_ = 0;  // "Running" until a full second of the new game has been measured
     framesThisSecond_ = 0;
     fpsTimer_ = 0;
-    watcher_.watch(path);
     recent_.add(path);
     if (!recent_.saveError().empty()) {
         std::fprintf(stderr, "cobble: could not remember recent cartridges: %s\n", recent_.saveError().c_str());
     }
     const std::string title = "Cobble - " + (cart.title.empty() ? std::filesystem::path(path).filename().string() : cart.title);
     SDL_SetWindowTitle(window_, title.c_str());
-    return true;
 }
 
 void App::setPaused(bool paused) {
@@ -341,9 +354,83 @@ void App::setPaused(bool paused) {
 // A cartridge the user asked for: load it and let it run, even if the previous game was paused
 // (a paused, freshly reset machine shows only a black screen).
 bool App::openCartridge(const std::string& path) {
+    if (isAssemblySource(path)) return openSource(path);
     if (!loadCartridge(path)) return false;
     setPaused(false);
     return true;
+}
+
+// An assembly file: build it and run the result. If it does not build, whatever was running keeps
+// running, the errors are listed in the Build errors panel, and the first good build replaces it.
+bool App::openSource(const std::string& path) {
+    watcher_.stop();
+    buildFailed_ = false;
+    const bool ok = source_.open(path);
+    recent_.add(path);
+    if (!recent_.saveError().empty()) {
+        std::fprintf(stderr, "cobble: could not remember recent cartridges: %s\n", recent_.saveError().c_str());
+    }
+    afterBuild(true);
+    if (ok) setPaused(false);
+    return ok;
+}
+
+// Shows the outcome of the build `source_` has just done.
+void App::afterBuild(bool initial) {
+    char when[16];
+    const std::time_t t = std::time(nullptr);
+    std::strftime(when, sizeof when, "%H:%M:%S", std::localtime(&t));
+    const std::string path = source_.path();
+    const std::string name = std::filesystem::path(path).filename().string();
+
+    if (source_.lastBuildSucceeded()) {
+        installCartridge(source_.cartridge(), path);
+        lastGoodBuildTime_ = when;
+        if (!initial) {
+            message_ = "Rebuilt " + name + " at " + when;
+            if (!cartWarnings_.empty()) message_ += " (with warnings, see View > Cartridge info)";
+            messageDetail_ = path + " or a file it includes changed on disk and was assembled again.";
+            messageIsError_ = false;
+            notePausedReload();
+            std::fprintf(stderr, "cobble: %s rebuilt\n", name.c_str());
+        }
+        if (buildPanelAutoOpened_) showBuild_ = false;
+        buildPanelAutoOpened_ = false;
+        buildFailed_ = false;
+        return;
+    }
+
+    const auto& errors = source_.diagnostics();
+    const std::string running = cartPath_ == path
+                                    ? "The previous build (" + lastGoodBuildTime_ + ") is still running."
+                                    : "Nothing from this file is running yet.";
+    message_ = "Build failed at " + std::string(when) + ": " + std::to_string(errors.size()) +
+               (errors.size() == 1 ? " error" : " errors") + " in " + name + " - see View > Build errors";
+    messageDetail_.clear();
+    for (size_t i = 0; i < errors.size() && i < 15; ++i) {
+        messageDetail_ += errors[i].file + (errors[i].line > 0 ? ":" + std::to_string(errors[i].line) : "") + ": " +
+                          errors[i].message + "\n";
+    }
+    if (errors.size() > 15) messageDetail_ += "... and " + std::to_string(errors.size() - 15) + " more\n";
+    messageDetail_ += "\n" + running;
+    messageIsError_ = true;
+    for (const auto& d : errors) {
+        std::fprintf(stderr, "%s%s%s: %s\n", d.file.c_str(), d.line > 0 ? ":" : "",
+                     d.line > 0 ? std::to_string(d.line).c_str() : "", d.message.c_str());
+    }
+    if (!buildFailed_) {
+        buildPanelAutoOpened_ = !showBuild_;
+        showBuild_ = true;
+    }
+    buildFailed_ = true;
+}
+
+void App::notePausedReload() {
+    if (!paused_) return;
+    // Rebuilding should not break into a debugging session, so the pause stays; but the reset
+    // machine has nothing on screen yet, so say why.
+    message_ += " - paused, F5 to start";
+    messageDetail_ += "\nEmulation was paused and stays paused; the new version starts from reset when you press F5.";
 }
 
 void App::reloadChangedCartridge() {
@@ -356,12 +443,7 @@ void App::reloadChangedCartridge() {
         message_ = "Reloaded " + name + " at " + when;
         if (!cartWarnings_.empty()) message_ += " (with warnings, see View > Cartridge info)";
         messageDetail_ = cartPath_ + " changed on disk and was loaded again.";
-        if (paused_) {
-            // Rebuilding should not break into a debugging session, so the pause stays; but the reset
-            // machine has nothing on screen yet, so say why.
-            message_ += " - paused, F5 to start";
-            messageDetail_ += "\nEmulation was paused and stays paused; the new version starts from reset when you press F5.";
-        }
+        notePausedReload();
         messageIsError_ = false;
         std::fprintf(stderr, "cobble: %s changed on disk, reloaded\n", cartPath_.c_str());
     } else {
@@ -421,13 +503,18 @@ void App::drawUi() {
     if (showCpu_) drawCpuWindow();
     if (showConsole_) drawConsoleWindow();
     if (showCartridge_) drawCartridgeWindow();
+    if (showBuild_) drawBuildWindow();
     if (showAbout_) drawAboutWindow();
 
     if (!machine_.hasCartridge()) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
-        const char* text = recent_.paths().empty()
-                               ? "No cartridge.\nOpen one with File > Open (Ctrl+O),\nor drop a .cob file on this window."
-                               : "No cartridge.\nOpen one with File > Open (Ctrl+O) or File > Open recent,\nor drop a .cob file on this window.";
+        const std::string waiting = "Waiting for a successful build of " +
+                                    std::filesystem::path(source_.path()).filename().string() +
+                                    ".\nThe errors are listed in View > Build errors.";
+        const char* text = source_.active() ? waiting.c_str()
+                           : recent_.paths().empty()
+                               ? "No cartridge.\nOpen one with File > Open (Ctrl+O),\nor drop a .cob or .asm file on this window."
+                               : "No cartridge.\nOpen one with File > Open (Ctrl+O) or File > Open recent,\nor drop a .cob or .asm file on this window.";
         const ImVec2 size = ImGui::CalcTextSize(text);
         ImGui::GetBackgroundDrawList()->AddText(
             ImVec2(vp->Pos.x + (vp->Size.x - size.x) * 0.5f, vp->Pos.y + (vp->Size.y - size.y) * 0.5f),
@@ -458,11 +545,16 @@ void App::drawMenuBar() {
                                             : std::filesystem::path(cartPath_).parent_path().string());
         }
         drawRecentMenu();
-        if (ImGui::MenuItem("Reload", nullptr, false, !cartPath_.empty())) openCartridge(cartPath_);
+        const std::string& reloadPath = source_.active() ? source_.path() : cartPath_;
+        if (ImGui::MenuItem("Reload", nullptr, false, !reloadPath.empty())) openCartridge(std::string(reloadPath));
         if (ImGui::MenuItem("Save screenshot", "F12", false, cart)) saveScreenshot();
-        if (ImGui::MenuItem("Eject", nullptr, false, cart)) {
+        if (ImGui::MenuItem("Eject", nullptr, false, cart || source_.active())) {
             machine_.ejectCartridge();
             watcher_.stop();
+            source_.close();
+            if (buildPanelAutoOpened_) showBuild_ = false;
+            buildPanelAutoOpened_ = buildFailed_ = false;
+            lastGoodBuildTime_.clear();
             message_.clear();
             messageDetail_.clear();
             cartPath_.clear();
@@ -491,6 +583,7 @@ void App::drawMenuBar() {
         ImGui::MenuItem("CPU", nullptr, &showCpu_);
         ImGui::MenuItem("Debug output", nullptr, &showConsole_);
         ImGui::MenuItem("Cartridge info", nullptr, &showCartridge_);
+        ImGui::MenuItem("Build errors", nullptr, &showBuild_);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Help")) {
@@ -581,6 +674,7 @@ bool* App::panelFlag(Panel panel) {
         case kPanelCpu: return &showCpu_;
         case kPanelConsole: return &showConsole_;
         case kPanelCartridge: return &showCartridge_;
+        case kPanelBuild: return &showBuild_;
         default: return &showAbout_;
     }
 }
@@ -742,6 +836,55 @@ void App::drawCartridgeWindow() {
             ImGui::PopStyleColor();
         }
         ImGui::PopTextWrapPos();
+    }
+    ImGui::End();
+}
+
+void App::drawBuildWindow() {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + kPanelMargin, vp->Pos.y + vp->Size.y - statusHeight_ - 170 - kPanelMargin),
+                            ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(std::min(560.0f, vp->Size.x - 2 * kPanelMargin), 170), ImGuiCond_FirstUseEver);
+    const bool visible = ImGui::Begin("Build errors", &showBuild_);
+    keepPanelClear(kPanelBuild);
+    if (!visible) {
+        ImGui::End();
+        return;
+    }
+    if (!source_.active()) {
+        ImGui::TextDisabled("No .asm file is open. Open one with File > Open (Ctrl+O).");
+        ImGui::End();
+        return;
+    }
+    const std::string name = std::filesystem::path(source_.path()).filename().string();
+    const auto& errors = source_.diagnostics();
+    if (errors.empty()) {
+        ImGui::Text("%s built without errors at %s.", name.c_str(), lastGoodBuildTime_.c_str());
+    } else {
+        ImGui::TextColored(kErrorColour, "%zu %s in %s", errors.size(), errors.size() == 1 ? "error" : "errors", name.c_str());
+        ImGui::PushTextWrapPos(0);
+        if (cartPath_ == source_.path()) {
+            ImGui::TextDisabled("The build from %s is still running. Save the file again to rebuild.", lastGoodBuildTime_.c_str());
+        } else {
+            ImGui::TextDisabled("Nothing from this file is running yet. Save the file again to rebuild.");
+        }
+        ImGui::PopTextWrapPos();
+        ImGui::Separator();
+        if (ImGui::BeginChild("errors", ImVec2(0, 0))) {
+            ImGui::PushTextWrapPos(0);
+            for (size_t i = 0; i < errors.size(); ++i) {
+                const cobble::Diagnostic& d = errors[i];
+                std::string where = relativeToFolderOf(d.file, source_.path());
+                if (d.line > 0) where += ":" + std::to_string(d.line);
+                ImGui::PushID(int(i));
+                ImGui::TextColored(kWarnColour, "%s", where.c_str());
+                ImGui::SameLine();
+                ImGui::TextUnformatted(d.message.c_str());
+                ImGui::PopID();
+            }
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::EndChild();
     }
     ImGui::End();
 }
