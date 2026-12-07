@@ -415,6 +415,7 @@ public:
         res.rom = rom_;
         res.title = title_;
         res.symbols = symbols_;
+        res.labels = labels_;
         return res;
     }
 
@@ -482,6 +483,7 @@ private:
         auto it = symbols_.find(name);
         if (it == symbols_.end() || it->second != value) changed_ = true;
         symbols_[name] = value;
+        if (isLabel) labels_.insert(name);
     }
 
     // --- expressions ---
@@ -861,6 +863,7 @@ private:
     std::map<std::string, std::string> binaries_;
     std::map<std::string, PngTiles> pngs_;
     std::map<std::string, int64_t> symbols_;
+    std::set<std::string> labels_;
     std::set<std::string> definedThisPass_;
     std::vector<std::string> errors_;
     std::vector<Diagnostic> diagnostics_;
@@ -906,6 +909,7 @@ CartridgeBuild buildCartridgeFromSource(const std::string& path, const std::stri
     b.diagnostics = std::move(res.diagnostics);
     b.dependencies = std::move(res.dependencies);
     b.symbols = std::move(res.symbols);
+    b.labels = std::move(res.labels);
     if (res.ok && res.rom.size() < kMinRomSize) {
         const std::string msg = "program is empty; it needs at least the reset and vblank vectors";
         b.errors.push_back(path + ": " + msg);

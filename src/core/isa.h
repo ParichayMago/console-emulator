@@ -56,7 +56,11 @@ struct Disassembly {
     bool valid = false;
 };
 
+// Gives the name to show for an address used as an operand (JMP and CALL targets, branch targets and
+// [address] operands), or an empty string to show it as hex.
+using AddressNamer = std::function<std::string(uint16_t)>;
+
 // Disassembles the instruction at addr; read() must not have side effects.
-Disassembly disassemble(const std::function<uint8_t(uint16_t)>& read, uint16_t addr);
+Disassembly disassemble(const std::function<uint8_t(uint16_t)>& read, uint16_t addr, const AddressNamer& name = {});
 
 }  // namespace cobble

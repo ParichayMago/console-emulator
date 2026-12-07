@@ -8,6 +8,7 @@
 #include "assembler.h"
 #include "cartridge.h"
 #include "file_watcher.h"
+#include "symbol_table.h"
 
 class LiveSource {
 public:
@@ -28,6 +29,9 @@ public:
     // True once any build since open() has succeeded; cartridge() then holds the latest good one.
     bool hasGoodBuild() const { return hasGood_; }
     const cobble::Cartridge& cartridge() const { return cartridge_; }
+    // The names of the labels and constants of the build `cartridge()` came from: the code that is
+    // running, even while a later build is failing.
+    const SymbolTable& symbols() const { return symbols_; }
     // The errors of the last build; empty when it succeeded.
     const std::vector<cobble::Diagnostic>& diagnostics() const { return diagnostics_; }
     // Every file the last build depended on.
@@ -39,6 +43,7 @@ private:
     std::string path_;
     FileSetWatcher watcher_;
     cobble::Cartridge cartridge_;
+    SymbolTable symbols_;
     std::vector<cobble::Diagnostic> diagnostics_;
     std::vector<std::string> dependencies_;
     bool lastOk_ = false;

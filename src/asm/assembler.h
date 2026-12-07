@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,9 @@ struct AsmResult {
     // files a rebuild depends on even when the build failed.
     std::vector<std::string> dependencies;
     std::map<std::string, int64_t> symbols;
+    // The names in `symbols` that are labels (an address), not constants. Local labels are listed
+    // as "routine@name", the way they appear in `symbols`.
+    std::set<std::string> labels;
 };
 
 // Assembles a source file; .include and .incbin paths are relative to the including file.
@@ -43,6 +47,7 @@ struct CartridgeBuild {
     std::vector<Diagnostic> diagnostics;
     std::vector<std::string> dependencies;   // see AsmResult
     std::map<std::string, int64_t> symbols;
+    std::set<std::string> labels;            // see AsmResult
 };
 
 // assembleFile plus the cartridge header. The title is titleOverride, else .title, else the file's

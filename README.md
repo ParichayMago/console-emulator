@@ -102,7 +102,12 @@ status bar says why (hover over it for details), and the next good build is pick
 
 A game controller works too. **View** has window sizes (1× to 6×) and three panels: **CPU**
 (registers, flags, video line, disassembly at PC, step buttons), **Debug output** (text the game
-writes to the `DEBUG` register) and **Cartridge info**. If the CPU hits an undefined opcode it
+writes to the `DEBUG` register) and **Cartridge info**. When the game was opened from its `.asm` file, the CPU panel's disassembly uses the names from the
+source: `CALL move_basket`, `ST [misses], r0`, `LD r0, [PAD]`, `ST [SPRITES+5], r1` for the operands
+that are addresses, and each label (`update:`, `update@waiting:` for a local `@waiting`) on a line of
+its own where its code starts. The names come from the build that is running, so they stay right
+while a later build has errors. (Numbers written with `#`, such as `LDW w0, #tiles`, are shown as
+numbers, and a game opened as a `.cob` shows addresses.) If the CPU hits an undefined opcode it
 stops; the status bar shows where, and Ctrl+R resets.
 
 Command-line options (`cobble --help`):

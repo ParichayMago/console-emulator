@@ -12,6 +12,7 @@
 #include "imgui_internal.h"
 #include "cart_path.h"
 #include "isa.h"
+#include "listing.h"
 #include "panel_layout.h"
 #include "screenshot.h"
 
@@ -22,6 +23,7 @@ constexpr size_t kMaxConsoleBytes = 64 * 1024;
 constexpr float kPanelMargin = 10;  // gap between panels and the edges of the window
 const ImVec4 kErrorColour(1.0f, 0.45f, 0.4f, 1.0f);
 const ImVec4 kWarnColour(1.0f, 0.8f, 0.3f, 1.0f);
+const ImVec4 kLabelColour(0.6f, 0.95f, 0.6f, 1.0f);
 
 const char* kControlsHelp =
     "Arrow keys: d-pad\n"
@@ -759,7 +761,8 @@ void App::drawCpuWindow() {
     ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x - width - kPanelMargin, vp->Pos.y + menuHeight_ + kPanelMargin),
                             ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_FirstUseEver);
-    const bool visible = ImGui::Begin("CPU", &showCpu_);
+    // Long names from the source can make a line wider than the panel: let it scroll sideways.
+    const bool visible = ImGui::Begin("CPU", &showCpu_, ImGuiWindowFlags_HorizontalScrollbar);
     keepPanelClear(kPanelCpu);
     if (!visible) {
         ImGui::End();
@@ -795,18 +798,29 @@ void App::drawCpuWindow() {
     ImGui::Separator();
 
     const auto peek = [this](uint16_t a) { return machine_.peek(a); };
-    uint16_t addr = c.pc;
-    for (int i = 0; i < 16; ++i) {
-        const cobble::Disassembly d = cobble::disassemble(peek, addr);
+    // A game opened from its .asm shows the source's names: only while what is running is that source's
+    // last good build (a build that failed leaves the older one running, with its own names).
+    const SymbolTable* symbols = source_.active() && source_.hasGoodBuild() && cartPath_ == source_.path() &&
+                                         !source_.symbols().empty()
+                                     ? &source_.symbols()
+                                     : nullptr;
+    bool atPc = true;
+    for (const ListingLine& line : buildListing(peek, c.pc, 16, symbols)) {
+        if (line.isLabel) {
+            ImGui::TextColored(kLabelColour, "%s", line.text.c_str());
+            continue;
+        }
         char bytes[16] = {};
         int n = 0;
-        for (int k = 0; k < d.length && k < 4; ++k) n += std::snprintf(bytes + n, sizeof bytes - size_t(n), "%02X ", peek(uint16_t(addr + k)));
-        if (i == 0) {
-            ImGui::TextColored(ImVec4(0.5f, 0.9f, 1.0f, 1.0f), "> %04X  %-12s %s", addr, bytes, d.text.c_str());
-        } else {
-            ImGui::Text("  %04X  %-12s %s", addr, bytes, d.text.c_str());
+        for (int k = 0; k < line.length && k < 4; ++k) {
+            n += std::snprintf(bytes + n, sizeof bytes - size_t(n), "%02X ", peek(uint16_t(line.addr + k)));
         }
-        addr = uint16_t(addr + d.length);
+        if (atPc) {
+            ImGui::TextColored(ImVec4(0.5f, 0.9f, 1.0f, 1.0f), "> %04X  %-12s %s", line.addr, bytes, line.text.c_str());
+            atPc = false;
+        } else {
+            ImGui::Text("  %04X  %-12s %s", line.addr, bytes, line.text.c_str());
+        }
     }
     ImGui::End();
 }

@@ -170,7 +170,7 @@ std::string pair(int n) { return "w" + std::to_string(n); }
 
 }  // namespace
 
-Disassembly disassemble(const std::function<uint8_t(uint16_t)>& read, uint16_t addr) {
+Disassembly disassemble(const std::function<uint8_t(uint16_t)>& read, uint16_t addr, const AddressNamer& name) {
     Disassembly out;
     const uint8_t op = read(addr);
     const DecodeEntry& e = decodeTable()[op];
@@ -197,12 +197,16 @@ Disassembly disassemble(const std::function<uint8_t(uint16_t)>& read, uint16_t a
         }
     };
     auto bad = [&](bool cond) { if (cond) out.valid = false; };
+    auto target = [&](unsigned a) {
+        const std::string n = name ? name(uint16_t(a)) : std::string();
+        return n.empty() ? hex16(a) : n;
+    };
 
     std::string ops;
     switch (e.def->enc) {
         case Enc::Implied: break;
-        case Enc::Abs16: ops = hex16(w12); break;
-        case Enc::Rel8: ops = hex16(uint16_t(addr + 2 + int8_t(b1))); break;
+        case Enc::Abs16: ops = target(w12); break;
+        case Enc::Rel8: ops = target(uint16_t(addr + 2 + int8_t(b1))); break;
         case Enc::PairByte: ops = pair(b1 & 3); bad(b1 > 3); break;
         case Enc::Regs: ops = reg(hi & 7) + ", " + reg(lo & 7); bad(hi > 7 || lo > 7); break;
         case Enc::RegsImm8: ops = reg(hi & 7) + ", #" + hex8(b2); bad(hi > 7 || lo != 0); break;
@@ -217,8 +221,8 @@ Disassembly disassemble(const std::function<uint8_t(uint16_t)>& read, uint16_t a
         case Enc::OpRegImm8: ops = reg(e.reg) + ", #" + hex8(b1); break;
         case Enc::OpPairImm16: ops = pair(e.reg) + ", #" + hex16(w12); break;
         case Enc::OpPair: ops = pair(e.reg); break;
-        case Enc::OpRegAbs: ops = reg(e.reg) + ", [" + hex16(w12) + "]"; break;
-        case Enc::OpAbsReg: ops = "[" + hex16(w12) + "], " + reg(e.reg); break;
+        case Enc::OpRegAbs: ops = reg(e.reg) + ", [" + target(w12) + "]"; break;
+        case Enc::OpAbsReg: ops = "[" + target(w12) + "], " + reg(e.reg); break;
         case Enc::OpReg: ops = reg(e.reg); break;
     }
     out.text = e.def->mnemonic;

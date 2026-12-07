@@ -10,6 +10,7 @@ void LiveSource::close() {
     path_.clear();
     watcher_.stop();
     cartridge_ = {};
+    symbols_ = {};
     diagnostics_.clear();
     dependencies_.clear();
     lastOk_ = false;
@@ -43,6 +44,7 @@ bool LiveSource::build(bool freshWatch) {
         std::string error;
         if (cobble::parseCartridge(b.file, cart, error)) {
             cartridge_ = std::move(cart);
+            symbols_ = SymbolTable(b.symbols, b.labels);
             lastOk_ = hasGood_ = true;
             diagnostics_.clear();
         } else {
