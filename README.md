@@ -55,7 +55,7 @@ Or start `build/bin/cobble` on its own and open a cartridge with **File > Open**
 You can open an assembly source file the same way: `build/bin/cobble mygame.asm`, **File > Open**
 (the browser lists `.asm` files as well as `.cob`), or drop the `.asm` on the window. The emulator
 assembles it and runs the result; no `.cob` file is written. From then on it watches the `.asm` file
-and every file it pulls in with `.include` or `.incbin`, and when you save any of them it assembles
+and every file it pulls in with `.include`, `.incbin` or `.incpng`, and when you save any of them it assembles
 again and starts the new build from reset (the status bar says `Rebuilt <file> at <time>`).
 
 If the assembler finds errors, the **Build errors** panel (View > Build errors) opens and lists each
@@ -129,6 +129,12 @@ Start from `carts/orchard/orchard.asm` (a whole game) or `carts/testpic/testpic.
 sprites, reading the pad, a vblank interrupt handler and a `HALT`-per-frame main loop. To add another
 cartridge to the build, put it in `carts/<name>/<name>.asm` and add
 `cobble_cartridge(<name> ${CMAKE_SOURCE_DIR}/carts/<name>/<name>.asm)` to `CMakeLists.txt`.
+
+Tiles can be typed as hex digits with `.pix`, or drawn in an image editor: save them as a PNG that
+uses the console's 16 colours and include it with `.incpng "tiles.png"`. The picture is cut into
+8x8 tiles, and a pixel with any other colour is an error that names the pixel. The emulator
+rebuilds when you save the PNG, like any other included file. See [docs/assembler.md](docs/assembler.md)
+for the colour values and the rules.
 
 ## Source layout
 

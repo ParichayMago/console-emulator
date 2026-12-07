@@ -123,6 +123,7 @@ Branches reach −128…127 bytes from the end of the branch instruction. For an
 | `.title "text"`              | Cartridge title (up to 32 characters) |
 | `.include "file"`            | Assemble another source file here (path relative to the current file) |
 | `.incbin "file"`             | Insert a binary file's bytes (path relative to the current file) |
+| `.incpng "file"`             | Insert the tiles of a PNG picture, 32 bytes per 8x8 tile (see below) |
 
 Strings understand the escapes `\n`, `\t`, `\r`, `\0`, `\\`, `\"` and `\'`.
 
@@ -158,3 +159,55 @@ heart:  .pix "........"
 ```
 
 The digits are palette indexes (see the default palette in [cobble.md](cobble.md), section 3.5).
+
+### Drawing tiles in an image editor
+
+`.incpng "file.png"` inserts the tile graphics of a PNG picture, so tiles can be drawn in any image
+editor instead of typed as digits. The picture is cut into 8x8 tiles, left to right and then top to
+bottom, and each tile becomes the same 32 bytes that eight `.pix` rows would give; a picture of
+8 x 8 tiles (64 x 64 pixels) is 64 tiles, numbered from 0 in that order. The width and height
+must be multiples of 8.
+
+Every pixel has to be exactly one of the console's 16 default colours (the table below is the palette
+of [cobble.md](cobble.md) section 3.5 as the 8-bit colours an editor shows), or fully transparent,
+which counts as colour 0. In a sprite colour 0 is see-through, so a transparent background is the
+natural way to draw one. The colours are matched exactly: anti-aliasing, brush softness, gradients
+and half-transparent pixels are errors, so switch them off in the editor (a "pencil" tool and no
+smoothing; indexed-colour mode with the table's palette is easiest).
+
+| Colour | Name | In your editor |
+|----|------------|----------|
+|  0 | black | `#000000` |
+|  1 | white | `#FFFFFF` |
+|  2 | grey | `#888888` |
+|  3 | dark grey | `#444444` |
+|  4 | red | `#CC3333` |
+|  5 | orange | `#FF9944` |
+|  6 | yellow | `#FFEE55` |
+|  7 | light green | `#77CC33` |
+|  8 | dark green | `#227744` |
+|  9 | sky blue | `#33BBEE` |
+| 10 | blue | `#2255AA` |
+| 11 | navy | `#112244` |
+| 12 | violet | `#AA55CC` |
+| 13 | pink | `#FF99BB` |
+| 14 | brown | `#AA6633` |
+| 15 | peach | `#FFCCAA` |
+
+The assembler reports the first pixel that is not in the list, counting from 0 at the top left of the
+picture, with its tile number, the colour it found and the closest palette colour, and says how
+many other pixels are wrong as well:
+
+```
+game.asm:212: art/tiles.png: pixel (13, 7) in tile 1 is #123456, which is not one of the console's
+16 colours; the closest is #112244 (colour 11) (and 2 more pixels are wrong too)
+```
+
+The tiles still take their place in the program, so the addresses after them do not move while you
+fix the picture. The emulator watches the PNG like any `.include` or `.incbin` file: save it and the
+game is built again.
+
+```
+tiles:  .incpng "art/tiles.png"        ; path relative to this file, like .include
+tiles_end:
+```

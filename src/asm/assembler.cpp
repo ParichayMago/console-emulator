@@ -11,6 +11,7 @@
 
 #include "cartridge.h"
 #include "isa.h"
+#include "png_tiles.h"
 
 namespace cobble {
 namespace {
@@ -728,6 +729,11 @@ private:
             processFile(inc, depth + 1);
             curFile_ = savedFile;
             curLine_ = savedLine;
+        } else if (d == ".incpng") {
+            const std::string path = joinPath(file.dir, stringArg(t, from, ".incpng"));
+            const PngTiles& png = loadPng(path);
+            for (uint8_t b : png.bytes) emit(b);
+            if (!png.error.empty()) throw AsmError{path + ": " + png.error};
         } else if (d == ".incbin") {
             const std::string path = joinPath(file.dir, stringArg(t, from, ".incbin"));
             const std::string& data = loadBinary(path);
@@ -757,6 +763,17 @@ private:
         splitLines(text, f->lines);
         includes_[path] = f;
         return *f;
+    }
+
+    const PngTiles& loadPng(const std::string& path) {
+        noteDependency(path);
+        auto it = pngs_.find(path);
+        if (it != pngs_.end()) return it->second;
+        std::string data;
+        PngTiles tiles;
+        if (!readFile(path, data)) tiles.error = "cannot read picture file " + path;
+        else tiles = tilesFromPng(data);
+        return pngs_[path] = std::move(tiles);
     }
 
     const std::string& loadBinary(const std::string& path) {
@@ -842,6 +859,7 @@ private:
     std::shared_ptr<SourceFile> root_;
     std::map<std::string, std::shared_ptr<SourceFile>> includes_;
     std::map<std::string, std::string> binaries_;
+    std::map<std::string, PngTiles> pngs_;
     std::map<std::string, int64_t> symbols_;
     std::set<std::string> definedThisPass_;
     std::vector<std::string> errors_;

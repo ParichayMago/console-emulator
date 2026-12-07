@@ -40,8 +40,9 @@ target_include_directories(cobble_core PUBLIC src/core)
 target_link_libraries(cobble_core PRIVATE cobble_warnings)
 
 # Assembler.
-add_library(cobble_asm STATIC src/asm/assembler.cpp)
+add_library(cobble_asm STATIC src/asm/assembler.cpp src/asm/png_tiles.cpp)
 target_include_directories(cobble_asm PUBLIC src/asm)
+target_include_directories(cobble_asm SYSTEM PRIVATE third_party/stb)
 target_link_libraries(cobble_asm PUBLIC cobble_core PRIVATE cobble_warnings)
 
 add_executable(cobble-asm src/asm/main.cpp)
@@ -103,6 +104,7 @@ if(COBBLE_BUILD_TESTS)
       tests/test_machine.cpp
       tests/test_orchard.cpp
       tests/test_panel_layout.cpp
+      tests/test_png_tiles.cpp
       tests/test_recent_files.cpp
       tests/test_screenshot.cpp
       tests/test_spec_tables.cpp
