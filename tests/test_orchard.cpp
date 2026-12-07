@@ -389,3 +389,37 @@ TEST_CASE("orchard: every frame's work fits inside the vertical blank") {
     // vertical blank is 32 lines of 400 cycles; stay well inside it
     CHECK(worst < 6000);
 }
+
+TEST_CASE("orchard: a breakpoint on spawn_apple@free stops the moment an apple appears") {
+    Orchard g;
+    g.pressStart();
+    REQUIRE(g.applesFalling() == 0);
+    const uint16_t free = g.sym("spawn_apple@free");
+    g.m->setBreakpoints({free});
+
+    int frames = 0;
+    bool stopped = false;
+    for (; frames < 600 && !stopped; ++frames) stopped = !g.m->runFrame();
+    REQUIRE(stopped);
+    CHECK(g.m->cpu.pc == free);
+    CHECK(g.applesFalling() == 0);  // not created yet
+
+    g.m->stepOverBreakpoint();
+    g.m->setBreakpoints({});
+    g.m->runFrame();
+    CHECK(g.applesFalling() == 1);
+}
+
+TEST_CASE("orchard: a breakpoint on spawn_apple stops once per frame while playing") {
+    Orchard g;
+    g.pressStart();
+    g.m->setBreakpoints({g.sym("spawn_apple")});
+    const uint64_t firstFrame = g.m->framesCompleted();
+    for (int i = 0; i < 20; ++i) {
+        REQUIRE_FALSE(g.m->runFrame());
+        CHECK(g.m->cpu.pc == g.sym("spawn_apple"));
+        g.m->stepOverBreakpoint();
+        REQUIRE(g.m->runFrame());  // the rest of that frame
+    }
+    CHECK(g.m->framesCompleted() == firstFrame + 20);
+}

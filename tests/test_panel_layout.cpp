@@ -61,3 +61,43 @@ TEST_CASE("a panel bigger than the window goes to its top-left") {
     CHECK(p.x == 0);
     CHECK(p.y == 20);
 }
+
+TEST_CASE("panels stack in a column against the right edge, left-aligned to the widest") {
+    const PanelColumn c = stackPanelColumn(1000, 30, 10, {{0, 0, 400, 600}, {0, 0, 300, 200}});
+    CHECK(c.width == 400);
+    REQUIRE(c.pos.size() == 2);
+    CHECK(c.pos[0].x == 590);  // 1000 - 10 - 400
+    CHECK(c.pos[0].y == 30);
+    CHECK(c.pos[1].x == 590);
+    CHECK(c.pos[1].y == 640);  // below the first, with a gap
+    CHECK(c.bottom == 850);
+}
+
+TEST_CASE("a panel that has not been measured yet takes no room in the column") {
+    const PanelColumn c = stackPanelColumn(1000, 30, 10, {{0, 0, 0, 0}, {0, 0, 400, 100}});
+    CHECK(c.pos[0].y == 30);
+    CHECK(c.pos[1].y == 30);
+    CHECK(c.bottom == 140);
+    CHECK(stackPanelColumn(1000, 30, 10, {}).bottom == 30);
+}
+
+TEST_CASE("the window grows to show the picture and the panels, and never shrinks") {
+    const WindowSize big = growWindowToFit({768, 560}, {1920, 1080}, 1130, 650);
+    CHECK(big.w == 1130);
+    CHECK(big.h == 650);
+    const WindowSize same = growWindowToFit({1400, 900}, {1920, 1080}, 1130, 650);
+    CHECK(same.w == 1400);
+    CHECK(same.h == 900);
+    const WindowSize mixed = growWindowToFit({1400, 560}, {1920, 1080}, 1130, 650);
+    CHECK(mixed.w == 1400);
+    CHECK(mixed.h == 650);
+}
+
+TEST_CASE("the window does not grow past the screen") {
+    const WindowSize s = growWindowToFit({768, 560}, {1280, 720}, 2000, 3000);
+    CHECK(s.w == 1280);
+    CHECK(s.h == 720);
+    const WindowSize already = growWindowToFit({1500, 800}, {1280, 720}, 2000, 3000);
+    CHECK(already.w == 1500);
+    CHECK(already.h == 800);
+}

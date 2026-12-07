@@ -7,11 +7,13 @@
 #include <string>
 #include <vector>
 
+#include "breakpoints.h"
 #include "file_browser.h"
 #include "file_watcher.h"
 #include "live_source.h"
 #include "recent_files.h"
 #include "machine.h"
+#include "panel_layout.h"
 
 struct AppOptions {
     std::string cartPath;
@@ -38,7 +40,10 @@ private:
     void handleShortcut(const SDL_Keysym& key);
     uint8_t readPad() const;
     void emulate(double seconds);
-    void runOneFrame();
+    bool runOneFrame();
+    void stepFrame();
+    void onBreakpointHit();
+    const SymbolTable* runningSymbols() const;
     void collectDebugOutput();
     bool loadCartridge(const std::string& path, std::string* errorOut = nullptr);
     void installCartridge(const cobble::Cartridge& cart, const std::string& path);
@@ -56,6 +61,9 @@ private:
     enum Panel { kPanelCpu, kPanelConsole, kPanelCartridge, kPanelBuild, kPanelAbout, kPanelCount };
     bool* panelFlag(Panel panel);
     void keepPanelClear(Panel panel);
+    void layoutPanelColumn();
+    void dockPanel(Panel panel);
+    int pictureAreaWidth() const;
     float panelTextWidth(float widest) const;
 
     void drawUi();
@@ -63,6 +71,7 @@ private:
     void drawRecentMenu();
     void drawStatusBar();
     void drawCpuWindow();
+    void drawBreakpoints(const SymbolTable* symbols);
     void drawConsoleWindow();
     void drawCartridgeWindow();
     void drawBuildWindow();
@@ -101,15 +110,25 @@ private:
     bool showAbout_ = false;
     struct PanelState {
         bool wasOpen = false;
-        bool placed = false;  // checked against the other open panels since it was opened
+        bool placed = false;     // checked against the other open panels since it was opened (the About panel)
+        bool userMoved = false;  // dragged out of the column since it was opened
         float x = 0, y = 0, w = 0, h = 0;
     };
     std::array<PanelState, kPanelCount> panels_{};
+    std::array<PanelPos, kPanelCount> columnPos_{};  // where each panel goes in the column right of the picture
+    float columnReserve_ = 0;    // width at the right of the window the column takes from the picture
+    float columnBottom_ = 0;     // below the last panel of the column
+    float pictureScale_ = 0;     // size the picture was last drawn at, outside of a window resize
+    int fitSettleFrames_ = 0;    // frames to wait for the window to take a new size
+    int lastFitW_ = 0, lastFitH_ = 0;
     bool scrollConsole_ = false;
     std::string console_;
     FileBrowser browser_;
     RecentFiles recent_;
     FileWatcher watcher_;  // the open .cob file, reloaded automatically when it changes
+    Breakpoints breakpoints_;
+    char breakpointInput_[96] = "";
+    std::string breakpointError_;
     LiveSource source_;    // the open .asm file, rebuilt automatically when it or an include changes
     std::string lastGoodBuildTime_;  // "HH:MM:SS" of the build now running, for the Build errors panel
     bool buildFailed_ = false;           // the last build of the open source had errors

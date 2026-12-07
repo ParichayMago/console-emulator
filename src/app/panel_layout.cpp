@@ -53,3 +53,23 @@ PanelPos placePanel(const PanelRect& area, float w, float h, PanelPos current, c
     }
     return best;
 }
+
+PanelColumn stackPanelColumn(float windowWidth, float top, float gap, const std::vector<PanelRect>& sizes) {
+    PanelColumn column;
+    for (const PanelRect& r : sizes) column.width = std::max(column.width, r.w);
+    const float left = windowWidth - gap - column.width;
+    float y = top;
+    for (const PanelRect& r : sizes) {
+        column.pos.push_back({left, y});
+        if (r.h > 0) y += r.h + gap;
+    }
+    column.bottom = y;
+    return column;
+}
+
+WindowSize growWindowToFit(WindowSize current, WindowSize limit, int needW, int needH) {
+    WindowSize size = current;
+    size.w = std::max(current.w, std::min(needW, std::max(limit.w, current.w)));
+    size.h = std::max(current.h, std::min(needH, std::max(limit.h, current.h)));
+    return size;
+}

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "cartridge.h"
@@ -75,8 +76,17 @@ public:
 
     void reset();
 
-    // Runs until the next frame is complete (the start of vertical blank).
-    void runFrame();
+    // Runs until the next frame is complete (the start of vertical blank) and returns true. If an
+    // instruction at a breakpoint is about to execute, stops before it and returns false; the frame
+    // is then unfinished, and the next runFrame carries on with it.
+    bool runFrame();
+
+    // The addresses runFrame stops at. They survive reset() and cartridge changes.
+    void setBreakpoints(std::vector<uint16_t> addresses) { breakpoints_ = std::move(addresses); }
+    const std::vector<uint16_t>& breakpoints() const { return breakpoints_; }
+    // The next runFrame does not stop at a breakpoint at the current PC (for resuming from one). Any
+    // instruction executed, or a reset, ends this.
+    void stepOverBreakpoint() { skipBreakpointAt_ = cpu.pc; }
 
     // Executes one CPU instruction, taking a pending interrupt first if enabled. A halted or faulted
     // CPU instead idles to the end of the current line. Returns the cycles that passed.
@@ -107,6 +117,7 @@ public:
     bool irqPending() const { return irqPending_; }
 
 private:
+    bool atBreakpoint() const;
     void tick(int cycles);
     void startLine();
     void renderLine(int y);
@@ -128,6 +139,8 @@ private:
     bool dmaActive_ = false;
     int dmaStall_ = 0;
     std::string debugOut_;
+    std::vector<uint16_t> breakpoints_;
+    int skipBreakpointAt_ = -1;
 
     int line_ = 0;
     int lineCycle_ = 0;

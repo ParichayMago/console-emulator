@@ -21,7 +21,10 @@ void sortNames(std::vector<std::string>& names) {
 SymbolTable::SymbolTable(const std::map<std::string, int64_t>& symbols, const std::set<std::string>& labels) {
     for (const auto& [name, value] : symbols) {
         if (value < 0 || value > 0xFFFF) continue;
-        if (labels.count(name)) labels_[uint16_t(value)].push_back(name);
+        if (labels.count(name)) {
+            labels_[uint16_t(value)].push_back(name);
+            byName_[name] = uint16_t(value);
+        }
         else if (value >= 0xC000) constants_[uint16_t(value)].push_back(name);
     }
     for (auto& entry : labels_) sortNames(entry.second);
@@ -36,6 +39,12 @@ size_t SymbolTable::longestName() const {
         }
     }
     return longest;
+}
+
+std::optional<uint16_t> SymbolTable::addressOf(const std::string& label) const {
+    const auto it = byName_.find(label);
+    if (it == byName_.end()) return std::nullopt;
+    return it->second;
 }
 
 std::vector<std::string> SymbolTable::labelsAt(uint16_t addr) const {

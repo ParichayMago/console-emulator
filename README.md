@@ -96,9 +96,13 @@ status bar says why (hover over it for details), and the next good build is pick
 | Ctrl+1 … Ctrl+8        | Open one of the recent cartridges      |
 | Ctrl+R                 | Reset                                  |
 | F12                    | Save the screen as a PNG               |
-| F5                     | Pause / continue (opening a cartridge always starts it running) |
+| F5                     | Pause / continue (opening a cartridge always starts it running; the game also pauses at a breakpoint) |
 | F6 / F7                | Step one frame / one instruction (while paused) |
 | Ctrl+Q                 | Quit                                   |
+
+Open panels stack in a column to the right of the picture, and the window grows (never shrinks) so
+that the whole picture and the whole column show at once, as far as the screen allows. Drag a panel by
+its title bar to take it out of the column; closing and opening it again puts it back.
 
 A game controller works too. **View** has window sizes (1× to 6×) and three panels: **CPU**
 (registers, flags, video line, disassembly at PC, step buttons), **Debug output** (text the game
@@ -109,6 +113,20 @@ its own where its code starts. The names come from the build that is running, so
 while a later build has errors. (Numbers written with `#`, such as `LDW w0, #tiles`, are shown as
 numbers, and a game opened as a `.cob` shows addresses.) If the CPU hits an undefined opcode it
 stops; the status bar shows where, and Ctrl+R resets.
+
+**Breakpoints.** Click a line of the CPU panel's disassembly to stop the game when it gets there
+(click it again to clear it), or type a label such as `spawn_apple@free` or an address such as `$02A4`
+under the listing and press Enter. The game pauses just before that instruction runs, the status bar
+says where, and the CPU panel opens. Continue (F5), Frame (F6) and Step (F7) all start by running
+that instruction, so they do not stop on it again. The breakpoints you have set are listed under the
+listing, each with a tick box to switch it off and an `x` to remove it. A breakpoint on a label, whether
+typed or set by clicking a line that a label points at, stays on that label when you save the source
+and it rebuilds, even if the code moved; if the label is gone from the new build the breakpoint stays
+in the list, marked "not in this build", and works again when the label comes back. One set on any
+other line, or by address, stays at that address. Names need a game opened from its `.asm`. Opening a
+different game clears the list. A routine that runs every frame, like Orchard's `spawn_apple`, stops
+every frame; stop on a label inside it (`spawn_apple@free` is where the apple is made) to catch the
+event.
 
 Command-line options (`cobble --help`):
 

@@ -52,17 +52,33 @@ void Machine::reset() {
     totalCycles_ = 0;
     framesCompleted_ = 0;
     frameDone_ = false;
+    skipBreakpointAt_ = -1;
     frame_.fill(paletteToArgb(kDefaultPalette[0]));
     cpu.reset(*this);
     startLine();
 }
 
-void Machine::runFrame() {
+bool Machine::atBreakpoint() const {
+    if (breakpoints_.empty() || cpu.halted || cpu.faulted) return false;
+    if (irqPending_ && cpu.flag(Cpu::I)) return false;  // the next step enters the handler, not the code at PC
+    if (int(cpu.pc) == skipBreakpointAt_) return false;
+    for (uint16_t b : breakpoints_) {
+        if (b == cpu.pc) return true;
+    }
+    return false;
+}
+
+bool Machine::runFrame() {
     frameDone_ = false;
-    while (!frameDone_) stepInstruction();
+    while (!frameDone_) {
+        if (atBreakpoint()) return false;
+        stepInstruction();
+    }
+    return true;
 }
 
 int Machine::stepInstruction() {
+    skipBreakpointAt_ = -1;
     int cycles;
     if (cpu.faulted || cpu.halted) {
         cycles = kCyclesPerLine - lineCycle_;

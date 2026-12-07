@@ -24,6 +24,8 @@ constexpr float kPanelMargin = 10;  // gap between panels and the edges of the w
 const ImVec4 kErrorColour(1.0f, 0.45f, 0.4f, 1.0f);
 const ImVec4 kWarnColour(1.0f, 0.8f, 0.3f, 1.0f);
 const ImVec4 kLabelColour(0.6f, 0.95f, 0.6f, 1.0f);
+const ImVec4 kBreakpointColour(1.0f, 0.45f, 0.45f, 1.0f);
+const ImVec4 kDisabledBreakpointColour(0.6f, 0.45f, 0.45f, 1.0f);
 
 const char* kControlsHelp =
     "Arrow keys: d-pad\n"
@@ -225,7 +227,7 @@ void App::handleShortcut(const SDL_Keysym& key) {
     } else if (key.sym == SDLK_F5) {
         setPaused(!paused_);
     } else if (key.sym == SDLK_F6 && paused_ && machine_.hasCartridge()) {
-        runOneFrame();
+        stepFrame();
     } else if (key.sym == SDLK_F12) {
         saveScreenshot();
     } else if (key.sym == SDLK_F7 && paused_ && machine_.hasCartridge()) {
@@ -284,15 +286,47 @@ void App::emulate(double seconds) {
     // breakpoint in a debugger) drop the backlog instead of fast-forwarding through it.
     frameAccumulator_ = std::min(frameAccumulator_ + seconds, 4 * kFrameSeconds);
     while (frameAccumulator_ >= kFrameSeconds) {
-        runOneFrame();
+        if (!runOneFrame()) {
+            frameAccumulator_ = 0;
+            break;
+        }
         frameAccumulator_ -= kFrameSeconds;
     }
 }
 
-void App::runOneFrame() {
+// Runs one frame, or until a breakpoint; returns false if it stopped at one (and so paused).
+bool App::runOneFrame() {
+    machine_.setBreakpoints(breakpoints_.activeAddresses());
     machine_.setPad(readPad());
-    machine_.runFrame();
+    if (!machine_.runFrame()) {
+        onBreakpointHit();
+        return false;
+    }
     ++framesThisSecond_;
+    return true;
+}
+
+// Frame stepping while paused: starts by executing the instruction the CPU is at, even on a breakpoint.
+void App::stepFrame() {
+    machine_.stepOverBreakpoint();
+    runOneFrame();
+}
+
+void App::onBreakpointHit() {
+    setPaused(true);
+    showCpu_ = true;
+    const Breakpoint* b = breakpoints_.activeAt(machine_.cpu.pc);
+    message_ = "Stopped at breakpoint " + (b ? Breakpoints::describe(*b) : std::string("?"));
+    messageDetail_.clear();
+    messageIsError_ = false;
+}
+
+// The names of the code that is running: only while that is the last good build of the open .asm
+// (a build that failed leaves the older one running, with its own names).
+const SymbolTable* App::runningSymbols() const {
+    return source_.active() && source_.hasGoodBuild() && cartPath_ == source_.path() && !source_.symbols().empty()
+               ? &source_.symbols()
+               : nullptr;
 }
 
 void App::collectDebugOutput() {
@@ -323,6 +357,7 @@ bool App::loadCartridge(const std::string& path, std::string* errorOut) {
 }
 
 void App::installCartridge(const cobble::Cartridge& cart, const std::string& path) {
+    if (path != cartPath_) breakpoints_.clear();  // addresses and names of another game mean nothing here
     machine_.insertCartridge(cart);
     cartPath_ = path;
     cartWarnings_ = cart.warnings;
@@ -344,6 +379,7 @@ void App::installCartridge(const cobble::Cartridge& cart, const std::string& pat
 }
 
 void App::setPaused(bool paused) {
+    if (paused_ && !paused) machine_.stepOverBreakpoint();  // continuing from a breakpoint runs its instruction
     paused_ = paused;
     // The note added to a reload message while paused is out of date once emulation runs again.
     const std::string hint = " - paused, F5 to start";
@@ -389,6 +425,7 @@ void App::afterBuild(bool initial) {
     if (source_.lastBuildSucceeded()) {
         installCartridge(source_.cartridge(), path);
         lastGoodBuildTime_ = when;
+        breakpoints_.resolve(runningSymbols());
         if (!initial) {
             message_ = "Rebuilt " + name + " at " + when;
             if (!cartWarnings_.empty()) message_ += " (with warnings, see View > Cartridge info)";
@@ -519,8 +556,14 @@ void App::reset() {
 }
 
 void App::setWindowScale(int scale) {
-    SDL_SetWindowSize(window_, cobble::kScreenWidth * scale,
-                      cobble::kScreenHeight * scale + int(std::ceil(menuHeight_ + statusHeight_)));
+    // The picture at this size, plus the column of panels beside it if any are open.
+    const int w = cobble::kScreenWidth * scale + int(std::ceil(columnReserve_));
+    const int h = std::max(cobble::kScreenHeight * scale + int(std::ceil(menuHeight_ + statusHeight_)),
+                           int(std::ceil(columnBottom_ + statusHeight_)));
+    SDL_SetWindowSize(window_, w, h);
+    pictureScale_ = float(scale);
+    fitSettleFrames_ = 30;
+    lastFitW_ = lastFitH_ = 0;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -532,9 +575,10 @@ void App::drawUi() {
     for (int i = 0; i < kPanelCount; ++i) {
         PanelState& p = panels_[size_t(i)];
         const bool open = *panelFlag(Panel(i));
-        if (open && !p.wasOpen) p.placed = false;  // just opened: find it a free spot
+        if (open && !p.wasOpen) p.placed = p.userMoved = false;  // just opened: it goes in the column
         p.wasOpen = open;
     }
+    layoutPanelColumn();
     if (showCpu_) drawCpuWindow();
     if (showConsole_) drawConsoleWindow();
     if (showCartridge_) drawCartridgeWindow();
@@ -552,7 +596,7 @@ void App::drawUi() {
                                : "No cartridge.\nOpen one with File > Open (Ctrl+O) or File > Open recent,\nor drop a .cob or .asm file on this window.";
         const ImVec2 size = ImGui::CalcTextSize(text);
         ImGui::GetBackgroundDrawList()->AddText(
-            ImVec2(vp->Pos.x + (vp->Size.x - size.x) * 0.5f, vp->Pos.y + (vp->Size.y - size.y) * 0.5f),
+            ImVec2(vp->Pos.x + (float(pictureAreaWidth()) - size.x) * 0.5f, vp->Pos.y + (vp->Size.y - size.y) * 0.5f),
             IM_COL32(200, 200, 210, 255), text);
     }
     // A paused console that has not finished a frame since it was loaded or reset has nothing on
@@ -561,7 +605,7 @@ void App::drawUi() {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         const char* text = "Paused before the first frame.\nPress F5 to start, or F6 / F7 to step.";
         const ImVec2 size = ImGui::CalcTextSize(text);
-        const ImVec2 pos(vp->Pos.x + (vp->Size.x - size.x) * 0.5f,
+        const ImVec2 pos(vp->Pos.x + (float(pictureAreaWidth()) - size.x) * 0.5f,
                          vp->Pos.y + menuHeight_ + (vp->Size.y - menuHeight_ - statusHeight_ - size.y) * 0.5f);
         ImGui::GetBackgroundDrawList()->AddText(pos, IM_COL32(230, 200, 90, 255), text);
     }
@@ -586,6 +630,7 @@ void App::drawMenuBar() {
         if (ImGui::MenuItem("Save tiles as PNG", nullptr, false, cart)) saveTiles();
         if (ImGui::MenuItem("Eject", nullptr, false, cart || source_.active())) {
             machine_.ejectCartridge();
+            breakpoints_.clear();
             watcher_.stop();
             source_.close();
             if (buildPanelAutoOpened_) showBuild_ = false;
@@ -605,7 +650,7 @@ void App::drawMenuBar() {
         if (ImGui::MenuItem("Pause", "F5", paused_)) setPaused(!paused_);
         if (ImGui::MenuItem("Reset", "Ctrl+R", false, cart)) reset();
         ImGui::Separator();
-        if (ImGui::MenuItem("Step frame", "F6", false, cart && paused_)) runOneFrame();
+        if (ImGui::MenuItem("Step frame", "F6", false, cart && paused_)) stepFrame();
         if (ImGui::MenuItem("Step instruction", "F7", false, cart && paused_)) machine_.stepInstruction();
         ImGui::EndMenu();
     }
@@ -695,11 +740,12 @@ void App::drawStatusBar() {
 void App::drawScreen() {
     if (!machine_.hasCartridge()) return;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    const float availW = vp->Size.x;
+    const float availW = float(pictureAreaWidth());
     const float availH = vp->Size.y - menuHeight_ - statusHeight_;
     float scale = std::min(availW / cobble::kScreenWidth, availH / cobble::kScreenHeight);
     if (scale >= 1.0f) scale = std::floor(scale);  // whole-number scaling keeps every pixel the same size
     if (scale <= 0) return;
+    if (fitSettleFrames_ == 0) pictureScale_ = scale;
     const float w = cobble::kScreenWidth * scale, h = cobble::kScreenHeight * scale;
     SDL_FRect dst{(availW - w) * 0.5f, menuHeight_ + (availH - h) * 0.5f, w, h};
     SDL_RenderCopyF(renderer_, screen_, nullptr, &dst);
@@ -715,14 +761,70 @@ bool* App::panelFlag(Panel panel) {
     }
 }
 
-// Called right after ImGui::Begin of a panel. When the panel has just been opened, moves it off any
-// other open panel (keeping where it was if that covers nothing), then remembers where it is.
+// The part of the window left of the column of panels, where the picture goes.
+int App::pictureAreaWidth() const {
+    return int(ImGui::GetMainViewport()->Size.x - columnReserve_);
+}
+
+// Works out, once a frame before the panels are drawn, where each one goes in the column to the right
+// of the picture, and makes the window big enough for the picture and the whole column. Panels the
+// user has dragged away, and the About panel, stay out of it.
+void App::layoutPanelColumn() {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    std::vector<int> members;
+    std::vector<PanelRect> sizes;
+    for (int i = 0; i < kPanelCount; ++i) {
+        const PanelState& p = panels_[size_t(i)];
+        if (i == kPanelAbout || !*panelFlag(Panel(i)) || p.userMoved) continue;
+        members.push_back(i);
+        sizes.push_back({0, 0, p.w, p.h});
+    }
+    const PanelColumn column = stackPanelColumn(vp->Size.x, menuHeight_ + kPanelMargin, kPanelMargin, sizes);
+    for (size_t k = 0; k < members.size(); ++k) columnPos_[size_t(members[k])] = column.pos[k];
+    columnReserve_ = column.width > 0 ? column.width + 2 * kPanelMargin : 0;
+    columnBottom_ = column.width > 0 ? column.bottom : 0;
+
+    if (fitSettleFrames_ > 0) {
+        --fitSettleFrames_;
+        return;
+    }
+    if (columnReserve_ == 0) return;
+    // Grow (never shrink) to show the picture at the size it has now beside the column, and the column
+    // from the top to the last panel. A screen too small for that gets as much as it has.
+    WindowSize limit{1 << 20, 1 << 20};
+    SDL_Rect usable;
+    if (SDL_GetDisplayUsableBounds(SDL_GetWindowDisplayIndex(window_), &usable) == 0) limit = {usable.w, usable.h - 40};
+    const int needW = int(std::ceil(cobble::kScreenWidth * std::max(pictureScale_, 1.0f) + columnReserve_));
+    const int needH = int(std::ceil(column.bottom + statusHeight_));
+    const WindowSize now{int(vp->Size.x), int(vp->Size.y)};
+    const WindowSize want = growWindowToFit(now, limit, needW, needH);
+    if ((want.w != now.w || want.h != now.h) && (want.w != lastFitW_ || want.h != lastFitH_)) {
+        SDL_SetWindowSize(window_, want.w, want.h);
+        lastFitW_ = want.w;
+        lastFitH_ = want.h;
+        fitSettleFrames_ = 30;
+    }
+}
+
+// Called before ImGui::Begin of a panel that lives in the column: puts it in its place, unless the
+// user has dragged it somewhere else.
+void App::dockPanel(Panel panel) {
+    if (panels_[size_t(panel)].userMoved) return;
+    const PanelPos pos = columnPos_[size_t(panel)];
+    ImGui::SetNextWindowPos(ImVec2(pos.x, pos.y), ImGuiCond_Always);
+}
+
+// Called right after ImGui::Begin of a panel. Remembers where the panel is and notices when the user
+// drags a column panel away. The About panel, which is not in the column, is moved off any other open
+// panel when it has just been opened (keeping where it was if that covers nothing).
 void App::keepPanelClear(Panel panel) {
     PanelState& p = panels_[size_t(panel)];
     const ImGuiWindow* win = ImGui::GetCurrentWindowRead();
-    // An auto-sized panel shown for the first time is invisible for a frame while ImGui measures it;
-    // place it once its size is known.
-    if (!p.placed && !win->Hidden) {
+    if (panel != kPanelAbout) {
+        if (ImGui::GetCurrentContext()->MovingWindow == win) p.userMoved = true;
+    } else if (!p.placed && !win->Hidden) {
+        // An auto-sized panel shown for the first time is invisible for a frame while ImGui measures it;
+        // place it once its size is known.
         std::vector<PanelRect> others;
         for (int i = 0; i < kPanelCount; ++i) {
             const PanelState& o = panels_[size_t(i)];
@@ -758,23 +860,19 @@ void App::drawCpuWindow() {
     const auto peek = [this](uint16_t a) { return machine_.peek(a); };
     // A game opened from its .asm shows the source's names: only while what is running is that source's
     // last good build (a build that failed leaves the older one running, with its own names).
-    const SymbolTable* symbols = source_.active() && source_.hasGoodBuild() && cartPath_ == source_.path() &&
-                                         !source_.symbols().empty()
-                                     ? &source_.symbols()
-                                     : nullptr;
+    const SymbolTable* symbols = runningSymbols();
 
     // The panel fits its content exactly: as tall as the registers and 16 listing lines, and as wide as
     // the widest line the listing can have, which depends on the longest name in the program (a
     // store to "name+255" is the longest form). The width must not follow the lines on screen, or the
     // panel would change size as you step. Only a window too small for that makes it scroll.
-    const std::string longestLine = "> 0000  00 00 00 00  ST [" + (symbols ? std::string(symbols->longestName(), 'W') : "w0") +
+    const std::string longestLine = "*> 0000  00 00 00 00  ST [" + (symbols ? std::string(symbols->longestName(), 'W') : "w0") +
                                     "+255], r7";
     const float contentWidth = ImGui::CalcTextSize(longestLine.c_str()).x + ImGui::GetFontSize() * 0.5f;
     const float maxWidth = vp->Size.x - 2 * kPanelMargin;
     ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(contentWidth + 2 * style.WindowPadding.x, maxWidth), 0),
                                         ImVec2(maxWidth, std::max(100.0f, vp->Size.y - menuHeight_ - statusHeight_ - 2 * kPanelMargin)));
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x - kPanelMargin, vp->Pos.y + menuHeight_ + kPanelMargin),
-                            ImGuiCond_FirstUseEver, ImVec2(1, 0));
+    dockPanel(kPanelCpu);
     const bool visible = ImGui::Begin("CPU", &showCpu_, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_HorizontalScrollbar);
     keepPanelClear(kPanelCpu);
     if (!visible) {
@@ -789,7 +887,7 @@ void App::drawCpuWindow() {
     ImGui::BeginDisabled(!paused_ || !cart);
     if (ImGui::Button("Step")) machine_.stepInstruction();
     ImGui::SameLine();
-    if (ImGui::Button("Frame")) runOneFrame();
+    if (ImGui::Button("Frame")) stepFrame();
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(!cart);
@@ -812,10 +910,17 @@ void App::drawCpuWindow() {
 
     bool atPc = true;
     int shown = 0;
+    int clicked = -1;  // address of the listing line the user clicked, to toggle a breakpoint there
+    const ImVec4 pcColour(0.5f, 0.9f, 1.0f, 1.0f);
     for (const ListingLine& line : buildListing(peek, c.pc, kListingLines, symbols)) {
         ++shown;
+        ImGui::PushID(shown);
         if (line.isLabel) {
-            ImGui::TextColored(kLabelColour, "%s", line.text.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, kLabelColour);
+            if (ImGui::Selectable(line.text.c_str())) clicked = line.addr;
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Click to set or clear a breakpoint here");
+            ImGui::PopID();
             continue;
         }
         char bytes[16] = {};
@@ -823,26 +928,85 @@ void App::drawCpuWindow() {
         for (int k = 0; k < line.length && k < 4; ++k) {
             n += std::snprintf(bytes + n, sizeof bytes - size_t(n), "%02X ", peek(uint16_t(line.addr + k)));
         }
-        if (atPc) {
-            ImGui::TextColored(ImVec4(0.5f, 0.9f, 1.0f, 1.0f), "> %04X  %-12s %s", line.addr, bytes, line.text.c_str());
-            atPc = false;
-        } else {
-            ImGui::Text("  %04X  %-12s %s", line.addr, bytes, line.text.c_str());
-        }
+        const Breakpoint* bp = breakpoints_.anyAt(line.addr);
+        char text[96];
+        std::snprintf(text, sizeof text, "%c%c %04X  %-12s %s", bp ? (bp->active() ? '*' : 'o') : ' ', atPc ? '>' : ' ',
+                      line.addr, bytes, line.text.c_str());
+        const ImVec4 colour = atPc ? pcColour : bp && bp->active() ? kBreakpointColour : bp ? kDisabledBreakpointColour
+                                                                                            : ImGui::GetStyleColorVec4(ImGuiCol_Text);
+        ImGui::PushStyleColor(ImGuiCol_Text, colour);
+        if (ImGui::Selectable(text)) clicked = line.addr;
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Click to set or clear a breakpoint here");
+        ImGui::PopID();
+        atPc = false;
+    }
+    if (clicked >= 0) {
+        breakpoints_.toggleAt(uint16_t(clicked), symbols);
+        breakpointError_.clear();
     }
     for (; shown < kListingLines; ++shown) ImGui::TextUnformatted(" ");  // keep the panel's height steady
+    drawBreakpoints(symbols);
     ImGui::End();
+}
+
+// The breakpoint list and the box for adding one by name or address.
+void App::drawBreakpoints(const SymbolTable* symbols) {
+    constexpr int kVisibleRows = 3;  // the list scrolls beyond this, so the panel keeps its height
+    ImGui::Separator();
+
+    bool submit = false;
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    submit |= ImGui::InputTextWithHint("##bpinput", symbols ? "break at label or $addr" : "break at $addr", breakpointInput_,
+                                       sizeof breakpointInput_, ImGuiInputTextFlags_EnterReturnsTrue);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Stop when the game gets to a label (%s) or an address ($02A4).\nYou can also click a line of the listing.",
+                          symbols ? "spawn_apple" : "needs a game opened from its .asm");
+    }
+    ImGui::SameLine();
+    submit |= ImGui::Button("Add");
+    ImGui::BeginDisabled(breakpoints_.empty());
+    ImGui::SameLine();
+    if (ImGui::Button("Remove all")) breakpoints_.clear();
+    ImGui::EndDisabled();
+    if (submit) {
+        if (breakpoints_.add(breakpointInput_, symbols, breakpointError_)) breakpointInput_[0] = '\0';
+    }
+    if (!breakpointError_.empty()) ImGui::TextColored(kErrorColour, "%s", breakpointError_.c_str());
+
+    const float rowHeight = ImGui::GetFrameHeightWithSpacing();
+    if (ImGui::BeginChild("##breakpoints", ImVec2(0, rowHeight * kVisibleRows + ImGui::GetStyle().WindowPadding.y),
+                          ImGuiChildFlags_Borders)) {
+        if (breakpoints_.empty()) ImGui::TextDisabled("No breakpoints");
+        int remove = -1;
+        for (size_t i = 0; i < breakpoints_.all().size(); ++i) {
+            const Breakpoint& b = breakpoints_.all()[i];
+            ImGui::PushID(int(i));
+            bool enabled = b.enabled;
+            if (ImGui::Checkbox("##on", &enabled)) breakpoints_.setEnabled(i, enabled);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip(enabled ? "Switch off" : "Switch on");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("x")) remove = int(i);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove");
+            ImGui::SameLine();
+            const std::string text = Breakpoints::describe(b) + (b.resolved ? "" : "  not in this build");
+            ImGui::PushStyleColor(ImGuiCol_Text, !b.resolved ? kWarnColour : b.enabled ? kBreakpointColour : kDisabledBreakpointColour);
+            ImGui::TextUnformatted(text.c_str());
+            ImGui::PopStyleColor();
+            ImGui::PopID();
+        }
+        if (remove >= 0) breakpoints_.remove(size_t(remove));
+    }
+    ImGui::EndChild();
 }
 
 void App::drawConsoleWindow() {
     const char* hint = "bytes the game writes to the DEBUG register ($FF20)";
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImGuiStyle& style = ImGui::GetStyle();
     const float width = ImGui::CalcTextSize("Clear").x + 2 * style.FramePadding.x + style.ItemSpacing.x +
                         ImGui::CalcTextSize(hint).x + 2 * style.WindowPadding.x + 2;
-    const float height = ImGui::GetTextLineHeightWithSpacing() * 14;
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + kPanelMargin, vp->Pos.y + vp->Size.y - statusHeight_ - height - kPanelMargin),
-                            ImGuiCond_FirstUseEver);
+    const float height = ImGui::GetTextLineHeightWithSpacing() * 8;
+    dockPanel(kPanelConsole);
     ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_FirstUseEver);
     const bool visible = ImGui::Begin("Debug output", &showConsole_);
     keepPanelClear(kPanelConsole);
@@ -881,8 +1045,7 @@ void App::drawCartridgeWindow() {
     float widest = 0;
     for (const auto& line : lines) widest = std::max(widest, ImGui::CalcTextSize(line.second.c_str()).x);
 
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + kPanelMargin, vp->Pos.y + menuHeight_ + kPanelMargin), ImGuiCond_FirstUseEver);
+    dockPanel(kPanelCartridge);
     const bool visible = ImGui::Begin("Cartridge info", &showCartridge_, ImGuiWindowFlags_AlwaysAutoResize);
     keepPanelClear(kPanelCartridge);
     if (visible) {
@@ -898,10 +1061,8 @@ void App::drawCartridgeWindow() {
 }
 
 void App::drawBuildWindow() {
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + kPanelMargin, vp->Pos.y + vp->Size.y - statusHeight_ - 170 - kPanelMargin),
-                            ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(std::min(560.0f, vp->Size.x - 2 * kPanelMargin), 170), ImGuiCond_FirstUseEver);
+    dockPanel(kPanelBuild);
+    ImGui::SetNextWindowSize(ImVec2(440, 170), ImGuiCond_FirstUseEver);
     const bool visible = ImGui::Begin("Build errors", &showBuild_);
     keepPanelClear(kPanelBuild);
     if (!visible) {

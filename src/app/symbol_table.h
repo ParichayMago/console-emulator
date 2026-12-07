@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <map>
 #include <set>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -30,7 +31,11 @@ public:
     // Labels at exactly this address, ordinary ones first; empty if there are none.
     std::vector<std::string> labelsAt(uint16_t addr) const;
 
+    // The address of the label with exactly this name (local labels as "routine@name").
+    std::optional<uint16_t> addressOf(const std::string& label) const;
+
 private:
+    std::map<std::string, uint16_t> byName_;                  // labels by name
     std::map<uint16_t, std::vector<std::string>> labels_;     // by address
     std::map<uint16_t, std::vector<std::string>> constants_;  // non-labels with values from $C000 up
 };
