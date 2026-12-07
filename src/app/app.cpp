@@ -28,7 +28,8 @@ const char* kControlsHelp =
     "Right Shift: Select    Enter: Start\n"
     "A game controller also works.\n"
     "\n"
-    "Ctrl+O: open cartridge    Ctrl+R: reset\n"
+    "Ctrl+O: open cartridge    Ctrl+1..8: open a recent one\n"
+    "Ctrl+R: reset\n"
     "F12: save the screen as a PNG next to the cartridge\n"
     "The open cartridge reloads by itself when its file changes.\n"
     "F5: pause / continue\n"
@@ -76,6 +77,7 @@ bool App::init() {
     // Window layout is remembered in the user's config folder, not in the working directory.
     if (char* pref = SDL_GetPrefPath("Cobble", "cobble")) {
         iniPath_ = std::string(pref) + "imgui.ini";
+        recent_.load(std::string(pref) + "recent.txt");
         SDL_free(pref);
         io.IniFilename = iniPath_.c_str();
     } else {
@@ -198,6 +200,13 @@ void App::handleShortcut(const SDL_Keysym& key) {
         const std::string start =
             cartPath_.empty() ? std::string() : std::filesystem::path(cartPath_).parent_path().string();
         browser_.open(start);
+    } else if (ctrl && key.sym >= SDLK_1 && key.sym <= SDLK_9) {
+        const size_t i = size_t(key.sym - SDLK_1);
+        std::error_code ec;
+        if (i < recent_.paths().size() && std::filesystem::is_regular_file(recent_.paths()[i], ec)) {
+            const std::string path = recent_.paths()[i];  // loadCartridge reorders the list
+            loadCartridge(path);
+        }
     } else if (ctrl && key.sym == SDLK_r) {
         reset();
     } else if (ctrl && key.sym == SDLK_q) {
@@ -301,7 +310,14 @@ bool App::loadCartridge(const std::string& path, std::string* errorOut) {
     messageIsError_ = false;
     console_.clear();
     frameAccumulator_ = 0;
+    emulatedFps_ = 0;  // "Running" until a full second of the new game has been measured
+    framesThisSecond_ = 0;
+    fpsTimer_ = 0;
     watcher_.watch(path);
+    recent_.add(path);
+    if (!recent_.saveError().empty()) {
+        std::fprintf(stderr, "cobble: could not remember recent cartridges: %s\n", recent_.saveError().c_str());
+    }
     const std::string title = "Cobble - " + (cart.title.empty() ? std::filesystem::path(path).filename().string() : cart.title);
     SDL_SetWindowTitle(window_, title.c_str());
     return true;
@@ -380,7 +396,9 @@ void App::drawUi() {
 
     if (!machine_.hasCartridge()) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
-        const char* text = "No cartridge.\nOpen one with File > Open (Ctrl+O),\nor drop a .cob file on this window.";
+        const char* text = recent_.paths().empty()
+                               ? "No cartridge.\nOpen one with File > Open (Ctrl+O),\nor drop a .cob file on this window."
+                               : "No cartridge.\nOpen one with File > Open (Ctrl+O) or File > Open recent,\nor drop a .cob file on this window.";
         const ImVec2 size = ImGui::CalcTextSize(text);
         ImGui::GetBackgroundDrawList()->AddText(
             ImVec2(vp->Pos.x + (vp->Size.x - size.x) * 0.5f, vp->Pos.y + (vp->Size.y - size.y) * 0.5f),
@@ -400,6 +418,7 @@ void App::drawMenuBar() {
             browser_.open(cartPath_.empty() ? std::string()
                                             : std::filesystem::path(cartPath_).parent_path().string());
         }
+        drawRecentMenu();
         if (ImGui::MenuItem("Reload", nullptr, false, !cartPath_.empty())) loadCartridge(cartPath_);
         if (ImGui::MenuItem("Save screenshot", "F12", false, cart)) saveScreenshot();
         if (ImGui::MenuItem("Eject", nullptr, false, cart)) {
@@ -440,6 +459,36 @@ void App::drawMenuBar() {
         ImGui::EndMenu();
     }
     ImGui::EndMainMenuBar();
+}
+
+void App::drawRecentMenu() {
+    if (!ImGui::BeginMenu("Open recent", !recent_.paths().empty())) return;
+    std::string open, forget;
+    for (size_t i = 0; i < recent_.paths().size(); ++i) {
+        const std::string& path = recent_.paths()[i];
+        const std::filesystem::path p(path);
+        std::error_code ec;
+        const bool exists = std::filesystem::is_regular_file(p, ec);
+        // "name  (folder)" reads better than a long path; ## keeps labels unique for ImGui.
+        const std::string label = p.filename().string() + "  (" + p.parent_path().string() + ")" +
+                                  (exists ? "" : "  - missing") + "##recent" + std::to_string(i);
+        const std::string shortcut = i < 9 ? "Ctrl+" + std::to_string(i + 1) : "";
+        if (exists) {
+            if (ImGui::MenuItem(label.c_str(), shortcut.c_str())) open = path;
+        } else {
+            // A moved or deleted cartridge stays visible (greyed) so it does not vanish unexplained;
+            // clicking it removes it.
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            if (ImGui::MenuItem(label.c_str())) forget = path;
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s no longer exists. Click to remove it from the list.", path.c_str());
+        }
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem("Clear list")) recent_.clear();
+    ImGui::EndMenu();
+    if (!forget.empty()) recent_.remove(forget);
+    if (!open.empty()) loadCartridge(open);
 }
 
 void App::drawStatusBar() {

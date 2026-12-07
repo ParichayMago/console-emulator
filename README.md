@@ -47,6 +47,10 @@ build/bin/cobble build/carts/testpic.cob
 Or start `build/bin/cobble` on its own and open a cartridge with **File > Open** (Ctrl+O), or drop a
 `.cob` file on the window.
 
+**File > Open recent** lists the last 8 cartridges you opened (however you opened them), newest
+first, and remembers them between runs in `~/.local/share/Cobble/cobble/recent.txt`. A cartridge
+that has been moved or deleted stays in the list greyed out; clicking it removes it.
+
 **F12** (or **File > Save screenshot**) saves the console's screen as a 192×128 PNG in the same
 folder as the cartridge, named after it and the time, e.g. `testpic-2026-12-07-130627.png`; the
 status bar shows the name. To get a bigger picture for sharing, scale it up with nearest-neighbour
@@ -63,6 +67,7 @@ status bar says why (hover over it for details), and the next good build is pick
 | Z / X                  | A / B                                  |
 | Right Shift / Enter    | Select / Start                         |
 | Ctrl+O                 | Open a cartridge                       |
+| Ctrl+1 … Ctrl+8        | Open one of the recent cartridges      |
 | Ctrl+R                 | Reset                                  |
 | F12                    | Save the screen as a PNG               |
 | F5                     | Pause / continue                       |

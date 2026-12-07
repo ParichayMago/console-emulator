@@ -9,6 +9,7 @@
 
 #include "file_browser.h"
 #include "file_watcher.h"
+#include "recent_files.h"
 #include "machine.h"
 
 struct AppOptions {
@@ -51,6 +52,7 @@ private:
 
     void drawUi();
     void drawMenuBar();
+    void drawRecentMenu();
     void drawStatusBar();
     void drawCpuWindow();
     void drawConsoleWindow();
@@ -96,5 +98,6 @@ private:
     bool scrollConsole_ = false;
     std::string console_;
     FileBrowser browser_;
+    RecentFiles recent_;
     FileWatcher watcher_;  // the open cartridge file, reloaded automatically when it changes
 };

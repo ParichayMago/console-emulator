@@ -64,7 +64,8 @@ endfunction()
 cobble_cartridge(testpic ${CMAKE_SOURCE_DIR}/carts/testpic/testpic.asm)
 
 # Front-end helpers that need neither SDL nor ImGui, so the tests can use them.
-add_library(cobble_app_support STATIC src/app/file_watcher.cpp src/app/panel_layout.cpp src/app/screenshot.cpp)
+add_library(cobble_app_support STATIC src/app/file_watcher.cpp src/app/panel_layout.cpp src/app/recent_files.cpp
+  src/app/screenshot.cpp)
 target_include_directories(cobble_app_support PUBLIC src/app)
 target_include_directories(cobble_app_support SYSTEM PRIVATE third_party/stb)
 target_link_libraries(cobble_app_support PRIVATE cobble_warnings)
@@ -99,6 +100,7 @@ if(COBBLE_BUILD_TESTS)
       tests/test_file_watcher.cpp
       tests/test_machine.cpp
       tests/test_panel_layout.cpp
+      tests/test_recent_files.cpp
       tests/test_screenshot.cpp
       tests/test_spec_tables.cpp
       tests/test_testpic.cpp)
