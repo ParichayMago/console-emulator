@@ -62,6 +62,7 @@ function(cobble_cartridge name source)
   add_custom_target(cart_${name} ALL DEPENDS ${COBBLE_CART_DIR}/${name}.cob)
 endfunction()
 cobble_cartridge(testpic ${CMAKE_SOURCE_DIR}/carts/testpic/testpic.asm)
+cobble_cartridge(orchard ${CMAKE_SOURCE_DIR}/carts/orchard/orchard.asm)
 
 # Front-end helpers that need neither SDL nor ImGui, so the tests can use them.
 add_library(cobble_app_support STATIC src/app/cart_path.cpp src/app/file_watcher.cpp src/app/live_source.cpp
@@ -100,6 +101,7 @@ if(COBBLE_BUILD_TESTS)
       tests/test_file_watcher.cpp
       tests/test_live_source.cpp
       tests/test_machine.cpp
+      tests/test_orchard.cpp
       tests/test_panel_layout.cpp
       tests/test_recent_files.cpp
       tests/test_screenshot.cpp

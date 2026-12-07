@@ -12,6 +12,10 @@ assembler, and a test cartridge.
 * [docs/assembler.md](docs/assembler.md) — how to write programs for `cobble-asm`.
 * [carts/testpic/testpic.asm](carts/testpic/testpic.asm) — the test cartridge: a little landscape
   with drifting clouds and a person you can walk left and right.
+* [carts/orchard](carts/orchard/orchard.asm) — a complete small game to read: catch the falling
+  apples in a basket (Left and Right to move, Start to begin; three misses and it is game over). It
+  shows a title screen, text (with the ASCII-indexed font in `font.inc`), random numbers, sprites,
+  scoring and difficulty in about 500 lines, plus the font.
 
 ## Building
 
@@ -37,6 +41,7 @@ The build produces:
 | `build/bin/cobble-asm`     | The assembler                                  |
 | `build/bin/cobble_tests`   | Unit tests (also run by `ctest --test-dir build`) |
 | `build/carts/testpic.cob`  | The test cartridge (and `testpic.sym`, its symbols) |
+| `build/carts/orchard.cob`  | The Orchard game (and `orchard.sym`)           |
 
 ## Running
 
@@ -120,7 +125,7 @@ and keep the emulator open while you edit: every save rebuilds and restarts the 
 build/bin/cobble-asm mygame.asm -o mygame.cob
 ```
 
-Start from `carts/testpic/testpic.asm`: it shows the vectors, setting up tiles and the map with DMA,
+Start from `carts/orchard/orchard.asm` (a whole game) or `carts/testpic/testpic.asm`: the latter shows the vectors, setting up tiles and the map with DMA,
 sprites, reading the pad, a vblank interrupt handler and a `HALT`-per-frame main loop. To add another
 cartridge to the build, put it in `carts/<name>/<name>.asm` and add
 `cobble_cartridge(<name> ${CMAKE_SOURCE_DIR}/carts/<name>/<name>.asm)` to `CMakeLists.txt`.
