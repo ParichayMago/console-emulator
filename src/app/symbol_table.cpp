@@ -28,6 +28,16 @@ SymbolTable::SymbolTable(const std::map<std::string, int64_t>& symbols, const st
     for (auto& entry : constants_) sortNames(entry.second);
 }
 
+size_t SymbolTable::longestName() const {
+    size_t longest = 0;
+    for (const auto* names : {&labels_, &constants_}) {
+        for (const auto& entry : *names) {
+            for (const std::string& n : entry.second) longest = std::max(longest, n.size());
+        }
+    }
+    return longest;
+}
+
 std::vector<std::string> SymbolTable::labelsAt(uint16_t addr) const {
     const auto it = labels_.find(addr);
     return it == labels_.end() ? std::vector<std::string>() : it->second;

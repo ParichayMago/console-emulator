@@ -752,17 +752,30 @@ float App::panelTextWidth(float widest) const {
 }
 
 void App::drawCpuWindow() {
+    constexpr int kListingLines = 16;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImGuiStyle& style = ImGui::GetStyle();
-    // Wide enough for the longest disassembly line, tall enough for the registers and 16 lines.
-    const float width = ImGui::CalcTextSize("> 0000  00 00 00 00  ST [w0+255], r7").x + 2 * style.WindowPadding.x +
-                        style.ScrollbarSize + ImGui::GetFontSize();
-    const float height = ImGui::GetFrameHeightWithSpacing() * 2 + ImGui::GetTextLineHeightWithSpacing() * 24;
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x - width - kPanelMargin, vp->Pos.y + menuHeight_ + kPanelMargin),
-                            ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_FirstUseEver);
-    // Long names from the source can make a line wider than the panel: let it scroll sideways.
-    const bool visible = ImGui::Begin("CPU", &showCpu_, ImGuiWindowFlags_HorizontalScrollbar);
+    const auto peek = [this](uint16_t a) { return machine_.peek(a); };
+    // A game opened from its .asm shows the source's names: only while what is running is that source's
+    // last good build (a build that failed leaves the older one running, with its own names).
+    const SymbolTable* symbols = source_.active() && source_.hasGoodBuild() && cartPath_ == source_.path() &&
+                                         !source_.symbols().empty()
+                                     ? &source_.symbols()
+                                     : nullptr;
+
+    // The panel fits its content exactly: as tall as the registers and 16 listing lines, and as wide as
+    // the widest line the listing can have, which depends on the longest name in the program (a
+    // store to "name+255" is the longest form). The width must not follow the lines on screen, or the
+    // panel would change size as you step. Only a window too small for that makes it scroll.
+    const std::string longestLine = "> 0000  00 00 00 00  ST [" + (symbols ? std::string(symbols->longestName(), 'W') : "w0") +
+                                    "+255], r7";
+    const float contentWidth = ImGui::CalcTextSize(longestLine.c_str()).x + ImGui::GetFontSize() * 0.5f;
+    const float maxWidth = vp->Size.x - 2 * kPanelMargin;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(contentWidth + 2 * style.WindowPadding.x, maxWidth), 0),
+                                        ImVec2(maxWidth, std::max(100.0f, vp->Size.y - menuHeight_ - statusHeight_ - 2 * kPanelMargin)));
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x - kPanelMargin, vp->Pos.y + menuHeight_ + kPanelMargin),
+                            ImGuiCond_FirstUseEver, ImVec2(1, 0));
+    const bool visible = ImGui::Begin("CPU", &showCpu_, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_HorizontalScrollbar);
     keepPanelClear(kPanelCpu);
     if (!visible) {
         ImGui::End();
@@ -797,15 +810,10 @@ void App::drawCpuWindow() {
                 c.faulted ? "FAULTED" : "");
     ImGui::Separator();
 
-    const auto peek = [this](uint16_t a) { return machine_.peek(a); };
-    // A game opened from its .asm shows the source's names: only while what is running is that source's
-    // last good build (a build that failed leaves the older one running, with its own names).
-    const SymbolTable* symbols = source_.active() && source_.hasGoodBuild() && cartPath_ == source_.path() &&
-                                         !source_.symbols().empty()
-                                     ? &source_.symbols()
-                                     : nullptr;
     bool atPc = true;
-    for (const ListingLine& line : buildListing(peek, c.pc, 16, symbols)) {
+    int shown = 0;
+    for (const ListingLine& line : buildListing(peek, c.pc, kListingLines, symbols)) {
+        ++shown;
         if (line.isLabel) {
             ImGui::TextColored(kLabelColour, "%s", line.text.c_str());
             continue;
@@ -822,6 +830,7 @@ void App::drawCpuWindow() {
             ImGui::Text("  %04X  %-12s %s", line.addr, bytes, line.text.c_str());
         }
     }
+    for (; shown < kListingLines; ++shown) ImGui::TextUnformatted(" ");  // keep the panel's height steady
     ImGui::End();
 }
 

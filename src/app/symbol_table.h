@@ -24,6 +24,9 @@ public:
     // Ordinary labels win over local ones, then names sort alphabetically.
     std::string operandName(uint16_t addr) const;
 
+    // The length of the longest name that operandName or labelsAt can return, without any "+offset".
+    size_t longestName() const;
+
     // Labels at exactly this address, ordinary ones first; empty if there are none.
     std::vector<std::string> labelsAt(uint16_t addr) const;
 

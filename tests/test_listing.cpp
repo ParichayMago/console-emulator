@@ -91,6 +91,8 @@ TEST_CASE("operands get the names the source used") {
     CHECK(t.operandName(0x0001) == "");
     CHECK(t.labelsAt(uint16_t(r.symbols.at("helper"))) == (std::vector<std::string>{"helper", "helper@inner"}));
     CHECK(t.labelsAt(0x0001).empty());
+    CHECK(t.longestName() == std::string("helper@inner").size());  // SMALL and the like are not addresses, so not counted
+    CHECK(SymbolTable().longestName() == 0);
 }
 
 TEST_CASE("the disassembler uses names for jump, call, branch and memory operands only") {
