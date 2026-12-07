@@ -13,6 +13,7 @@
 #include "live_source.h"
 #include "recent_files.h"
 #include "machine.h"
+#include "memory_view.h"
 #include "panel_layout.h"
 
 struct AppOptions {
@@ -61,7 +62,7 @@ private:
     void reset();
     void setWindowScale(int scale);
 
-    enum Panel { kPanelCpu, kPanelConsole, kPanelCartridge, kPanelBuild, kPanelAbout, kPanelCount };
+    enum Panel { kPanelCpu, kPanelConsole, kPanelCartridge, kPanelBuild, kPanelMemory, kPanelAbout, kPanelCount };
     bool* panelFlag(Panel panel);
     void keepPanelClear(Panel panel);
     void layoutPanelColumn();
@@ -75,6 +76,13 @@ private:
     void drawStatusBar();
     void drawCpuWindow();
     void drawBreakpoints(const SymbolTable* symbols);
+    void drawMemoryWindow();
+    void drawVariables(const SymbolTable* symbols, float width);
+    void drawHexView();
+    void sendHexView(const MemoryTarget& target);
+    void noteStop();
+    float memoryPanelHeight() const;
+    float memoryMinWidth() const;
     void drawConsoleWindow();
     void drawCartridgeWindow();
     void drawBuildWindow();
@@ -110,6 +118,7 @@ private:
     bool showConsole_ = false;
     bool showCartridge_ = false;
     bool showBuild_ = false;
+    bool showMemory_ = false;
     bool showAbout_ = false;
     struct PanelState {
         bool wasOpen = false;
@@ -121,6 +130,7 @@ private:
     std::array<PanelState, kPanelCount> panels_{};
     std::array<PanelPos, kPanelCount> columnPos_{};  // where each panel goes in the column right of the picture
     float columnReserve_ = 0;    // width at the right of the window the column takes from the picture
+    float bottomReserve_ = 0;    // height at the bottom of the window the Memory panel takes from the picture
     float columnBottom_ = 0;     // below the last panel of the column
     float pictureScale_ = 0;     // size the picture had when the window was last resized: the size to keep
     float viewW_ = 0, viewH_ = 0;  // window size when the picture was last drawn
@@ -134,6 +144,11 @@ private:
     Breakpoints breakpoints_;
     char breakpointInput_[96] = "";
     std::string breakpointError_;
+    MemoryMarks marks_;         // the bytes that changed between the last two stops
+    MemoryTarget hexTarget_;    // where the Memory panel's hex view starts
+    bool hexTargetSet_ = false;
+    char hexInput_[64] = "";
+    std::string hexError_;
     std::string watchLine_[2];  // the last write that stopped the game: what changed, and what wrote it
     LiveSource source_;    // the open .asm file, rebuilt automatically when it or an include changes
     std::string lastGoodBuildTime_;  // "HH:MM:SS" of the build now running, for the Build errors panel

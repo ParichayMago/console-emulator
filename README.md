@@ -139,6 +139,20 @@ switch off, remove and follow a renamed or moved variable the same way. Typing a
 cartridge (below `$A000`) still stops at that instruction instead. Only the one byte at the address
 is watched.
 
+**Memory** (View > Memory) shows what is in RAM at the moment the game stops. It sits under the
+picture, left of the column of panels, and the window grows to make room (the picture keeps its
+size). The left half lists the game's variables, the labels in `.ram`, by name with their current
+values: one byte as hex and decimal, two as a word, an array as its row of bytes (a long one is cut
+at 64 bytes; the rest is in the hex view). Click a name to show it in the hex view on the right. To
+look anywhere else, type a name, a name with an offset (`hist+4`, `SPRITES-2`) or an address (`$E400`)
+and press Enter, use the `<` `>` buttons, or scroll with the mouse wheel. A hex view set by name stays
+on the name when the source is rebuilt. When a write watch stops the game, the hex view jumps to the
+byte that was written. Bytes in orange changed since the game last stopped: the values at one stop
+compared with the values at the stop before, so after a watch stops the game you see what
+that stretch of running changed, and a single Step shows just what that instruction wrote. While the
+game runs nothing is marked. Names and variables need a game opened from its `.asm`; addresses work
+for any game.
+
 Command-line options (`cobble --help`):
 
 ```

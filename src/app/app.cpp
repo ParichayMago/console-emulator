@@ -24,6 +24,7 @@ constexpr float kPanelMargin = 10;  // gap between panels and the edges of the w
 const ImVec4 kErrorColour(1.0f, 0.45f, 0.4f, 1.0f);
 const ImVec4 kWarnColour(1.0f, 0.8f, 0.3f, 1.0f);
 const ImVec4 kLabelColour(0.6f, 0.95f, 0.6f, 1.0f);
+const ImVec4 kChangedColour(1.0f, 0.75f, 0.2f, 1.0f);
 const ImVec4 kBreakpointColour(1.0f, 0.45f, 0.45f, 1.0f);
 const ImVec4 kDisabledBreakpointColour(0.6f, 0.45f, 0.45f, 1.0f);
 
@@ -316,6 +317,13 @@ bool App::runOneFrame() {
 void App::stepFrame() {
     machine_.stepOverBreakpoint();
     runOneFrame();
+    noteStop();
+}
+
+// The game has stopped (paused, hit a breakpoint or watch, or finished a step): the Memory panel marks
+// what changed since the stop before.
+void App::noteStop() {
+    marks_.stopped(machine_);
 }
 
 // One instruction while paused. A watched write it makes is shown in the CPU panel.
@@ -324,6 +332,7 @@ void App::stepOne() {
     machine_.setPad(readPad());
     machine_.stepInstruction();
     noteWatchHit();
+    noteStop();
 }
 
 // Fills the CPU panel's lines about the write the machine has just reported, or empties them.
@@ -339,6 +348,8 @@ void App::noteWatchHit() {
     if (what.empty()) std::snprintf(text, sizeof text, "WRITE $%04X  %02X -> %02X", hit->addr, hit->oldValue, hit->newValue);
     else std::snprintf(text, sizeof text, "WRITE %s  %02X -> %02X", what.c_str(), hit->oldValue, hit->newValue);
     watchLine_[0] = text;
+    // The Memory panel's hex view goes to the byte that changed.
+    sendHexView({w ? w->name : std::string(), 0, hit->addr});
     cobble::AddressNamer namer;
     if (symbols) namer = [symbols](uint16_t a) { return symbols->operandName(a); };
     const cobble::Disassembly d =
@@ -397,8 +408,12 @@ bool App::loadCartridge(const std::string& path, std::string* errorOut) {
 }
 
 void App::installCartridge(const cobble::Cartridge& cart, const std::string& path) {
-    if (path != cartPath_) breakpoints_.clear();  // addresses and names of another game mean nothing here
+    if (path != cartPath_) {  // addresses and names of another game mean nothing here
+        breakpoints_.clear();
+        hexTargetSet_ = false;
+    }
     machine_.insertCartridge(cart);
+    marks_.reset(machine_);
     watchLine_[0].clear();
     watchLine_[1].clear();
     cartPath_ = path;
@@ -422,10 +437,13 @@ void App::installCartridge(const cobble::Cartridge& cart, const std::string& pat
 
 void App::setPaused(bool paused) {
     if (paused_ && !paused) {
-        machine_.stepOverBreakpoint();
+        machine_.stepOverBreakpoint();  // continuing from a breakpoint runs its instruction
         watchLine_[0].clear();
         watchLine_[1].clear();
-    }  // continuing from a breakpoint runs its instruction
+        marks_.resumed();
+    } else if (!paused_ && paused) {
+        noteStop();
+    }
     paused_ = paused;
     // The note added to a reload message while paused is out of date once emulation runs again.
     const std::string hint = " - paused, F5 to start";
@@ -472,6 +490,7 @@ void App::afterBuild(bool initial) {
         installCartridge(source_.cartridge(), path);
         lastGoodBuildTime_ = when;
         breakpoints_.resolve(runningSymbols());
+        resolveMemoryTarget(hexTarget_, runningSymbols());
         if (!initial) {
             message_ = "Rebuilt " + name + " at " + when;
             if (!cartWarnings_.empty()) message_ += " (with warnings, see View > Cartridge info)";
@@ -597,6 +616,7 @@ void App::saveTiles() {
 void App::reset() {
     if (!machine_.hasCartridge()) return;
     machine_.reset();
+    marks_.reset(machine_);
     watchLine_[0].clear();
     watchLine_[1].clear();
     console_.clear();
@@ -605,8 +625,10 @@ void App::reset() {
 
 void App::setWindowScale(int scale) {
     // The picture at this size, plus the column of panels beside it if any are open.
-    const int w = cobble::kScreenWidth * scale + int(std::ceil(columnReserve_));
-    const int h = std::max(cobble::kScreenHeight * scale + int(std::ceil(menuHeight_ + statusHeight_)),
+    const int w = std::max(cobble::kScreenWidth * scale,
+                           bottomReserve_ > 0 ? int(std::ceil(memoryMinWidth() + 2 * kPanelMargin)) : 0) +
+                  int(std::ceil(columnReserve_));
+    const int h = std::max(cobble::kScreenHeight * scale + int(std::ceil(menuHeight_ + statusHeight_ + bottomReserve_)),
                            int(std::ceil(columnBottom_ + statusHeight_)));
     SDL_SetWindowSize(window_, w, h);
     pictureScale_ = float(scale);
@@ -631,6 +653,7 @@ void App::drawUi() {
     if (showConsole_) drawConsoleWindow();
     if (showCartridge_) drawCartridgeWindow();
     if (showBuild_) drawBuildWindow();
+    if (showMemory_) drawMemoryWindow();
     if (showAbout_) drawAboutWindow();
 
     if (!machine_.hasCartridge()) {
@@ -712,6 +735,7 @@ void App::drawMenuBar() {
         ImGui::MenuItem("CPU", nullptr, &showCpu_);
         ImGui::MenuItem("Debug output", nullptr, &showConsole_);
         ImGui::MenuItem("Cartridge info", nullptr, &showCartridge_);
+        ImGui::MenuItem("Memory", nullptr, &showMemory_);
         ImGui::MenuItem("Build errors", nullptr, &showBuild_);
         ImGui::EndMenu();
     }
@@ -789,7 +813,7 @@ void App::drawScreen() {
     if (!machine_.hasCartridge()) return;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float availW = float(pictureAreaWidth());
-    const float availH = vp->Size.y - menuHeight_ - statusHeight_;
+    const float availH = vp->Size.y - menuHeight_ - statusHeight_ - bottomReserve_;
     float scale = std::min(availW / cobble::kScreenWidth, availH / cobble::kScreenHeight);
     if (scale >= 1.0f) scale = std::floor(scale);  // whole-number scaling keeps every pixel the same size
     if (scale <= 0) return;
@@ -811,6 +835,7 @@ bool* App::panelFlag(Panel panel) {
         case kPanelConsole: return &showConsole_;
         case kPanelCartridge: return &showCartridge_;
         case kPanelBuild: return &showBuild_;
+        case kPanelMemory: return &showMemory_;
         default: return &showAbout_;
     }
 }
@@ -829,7 +854,7 @@ void App::layoutPanelColumn() {
     std::vector<PanelRect> sizes;
     for (int i = 0; i < kPanelCount; ++i) {
         const PanelState& p = panels_[size_t(i)];
-        if (i == kPanelAbout || !*panelFlag(Panel(i)) || p.userMoved) continue;
+        if (i == kPanelAbout || i == kPanelMemory || !*panelFlag(Panel(i)) || p.userMoved) continue;
         members.push_back(i);
         sizes.push_back({0, 0, p.w, p.h});
     }
@@ -837,14 +862,16 @@ void App::layoutPanelColumn() {
     for (size_t k = 0; k < members.size(); ++k) columnPos_[size_t(members[k])] = column.pos[k];
     columnReserve_ = column.width > 0 ? column.width + 2 * kPanelMargin : 0;
     columnBottom_ = column.width > 0 ? column.bottom : 0;
+    // The Memory panel sits under the picture, left of the column, unless the user has moved it.
+    bottomReserve_ = showMemory_ && !panels_[kPanelMemory].userMoved ? memoryPanelHeight() + 2 * kPanelMargin : 0;
 
     if (fitSettleFrames_ > 0) {
         --fitSettleFrames_;
         return;
     }
-    if (columnReserve_ == 0) return;
-    // Grow (never shrink) to show the picture at the size it has now beside the column, and the column
-    // from the top to the last panel. A screen too small for that gets as much as it has.
+    if (columnReserve_ == 0 && bottomReserve_ == 0) return;
+    // Grow (never shrink) to show the picture at the size it has now beside the column and above the
+    // Memory panel, and the column from the top to the last panel. A screen too small for that gets as much as it has.
     WindowSize limit{1 << 20, 1 << 20};
     SDL_Rect usable{0, 0, 1 << 20, 1 << 20};
     int top = 30, left = 0, bottom = 0, right = 0;  // the window's frame, if the window manager won't say
@@ -855,9 +882,10 @@ void App::layoutPanelColumn() {
     float cutOff = 0;
     for (int i : members) cutOff += std::max(0.0f, panels_[size_t(i)].wantH - panels_[size_t(i)].h);
     const float picture = std::max(pictureScale_, 1.0f);
-    const int needW = int(std::ceil(cobble::kScreenWidth * picture + columnReserve_));
+    const float pictureW = std::max(cobble::kScreenWidth * picture, bottomReserve_ > 0 ? memoryMinWidth() + 2 * kPanelMargin : 0);
+    const int needW = int(std::ceil(pictureW + columnReserve_));
     const int needH = int(std::ceil(std::max(column.bottom + cutOff + statusHeight_,
-                                             cobble::kScreenHeight * picture + menuHeight_ + statusHeight_)));
+                                             cobble::kScreenHeight * picture + menuHeight_ + statusHeight_ + bottomReserve_)));
     const WindowSize now{int(vp->Size.x), int(vp->Size.y)};
     const WindowSize want = growWindowToFit(now, limit, needW, needH);
     if ((want.w != now.w || want.h != now.h) && (want.w != lastFitW_ || want.h != lastFitH_)) {
@@ -1082,6 +1110,203 @@ void App::drawBreakpoints(const SymbolTable* symbols) {
             ImGui::PopID();
         }
         if (remove >= 0) breakpoints_.remove(size_t(remove));
+    }
+    ImGui::EndChild();
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Memory panel: the game's variables, and a hex view of any part of memory.
+
+namespace {
+constexpr int kHexRows = 8;           // rows of the hex view in the panel's docked height
+constexpr int kHexBytesPerRow = 16;
+constexpr int kVariableNameCols = 14;  // longest name shown whole
+constexpr int kVariablesCols = kVariableNameCols + 1 + 8 * 3 + 9;  // name, 8 bytes, "= $1234" / "(255)"
+constexpr int kHexCols = 6 + kHexBytesPerRow * 3 + 4;
+constexpr int kMaxVariableBytes = 64;  // more of a big array is for the hex view
+}  // namespace
+
+// The panel docked under the picture is as tall as its hex view's rows need.
+float App::memoryPanelHeight() const {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    return ImGui::GetFrameHeight() + 2 * st.WindowPadding.y + ImGui::GetFrameHeightWithSpacing() +
+           2 * st.WindowPadding.y + kHexRows * ImGui::GetTextLineHeightWithSpacing() + 2;
+}
+
+float App::memoryMinWidth() const {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float ch = ImGui::CalcTextSize("0").x;
+    return ch * (kVariablesCols + kHexCols) + 6 * st.WindowPadding.x + 2 * st.ItemSpacing.x + st.ScrollbarSize;
+}
+
+// Points the hex view at a name or address, and remembers it for the next build.
+void App::sendHexView(const MemoryTarget& target) {
+    hexTarget_ = target;
+    hexTargetSet_ = true;
+    hexError_.clear();
+}
+
+void App::drawMemoryWindow() {
+    PanelState& state = panels_[kPanelMemory];
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
+    if (!state.userMoved) {
+        // Under the picture, as wide as the space left of the column of panels.
+        const float h = memoryPanelHeight();
+        ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + kPanelMargin, vp->Pos.y + vp->Size.y - statusHeight_ - kPanelMargin - h),
+                                ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(std::max(1.0f, float(pictureAreaWidth()) - 2 * kPanelMargin), h), ImGuiCond_Always);
+        flags |= ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+    } else {
+        ImGui::SetNextWindowSize(ImVec2(memoryMinWidth(), memoryPanelHeight()), ImGuiCond_FirstUseEver);
+    }
+    const bool visible = ImGui::Begin("Memory", &showMemory_, flags);
+    keepPanelClear(kPanelMemory);
+    if (!visible) {
+        ImGui::End();
+        return;
+    }
+    const SymbolTable* symbols = runningSymbols();
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float ch = ImGui::CalcTextSize("0").x;
+    const float varsWidth = ch * kVariablesCols + 2 * st.WindowPadding.x + st.ScrollbarSize;
+
+    // Top row: the variables' heading over their list, then the hex view's controls over the hex view.
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("Variables");
+    ImGui::SameLine(varsWidth + st.ItemSpacing.x + st.WindowPadding.x);
+    ImGui::SetNextItemWidth(ch * 20 + 2 * st.FramePadding.x);
+    bool go = ImGui::InputTextWithHint("##hexgo", "name or $addr", hexInput_, sizeof hexInput_,
+                                       ImGuiInputTextFlags_EnterReturnsTrue);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Show memory from a variable (hist), a spot in it (hist+4), a constant (SPRITES) or an address ($E400).\n"
+                          "Click a variable's name to show it here. The mouse wheel scrolls.\n"
+                          "Orange bytes changed since the game last stopped.");
+    }
+    ImGui::SameLine();
+    go |= ImGui::Button("Go");
+    if (go) {
+        MemoryTarget t;
+        if (parseMemoryTarget(hexInput_, symbols, t, hexError_)) {
+            sendHexView(t);
+            hexInput_[0] = '\0';
+        }
+    }
+    ImGui::SameLine();
+    const int page = kHexBytesPerRow * kHexRows;
+    if (ImGui::Button("<")) sendHexView({"", 0, uint16_t((hexTarget_.addr & ~0xF) - page)});
+    ImGui::SameLine();
+    if (ImGui::Button(">")) sendHexView({"", 0, uint16_t((hexTarget_.addr & ~0xF) + page)});
+    ImGui::SameLine();
+    if (!hexError_.empty()) {
+        ImGui::TextColored(kErrorColour, "%s", hexError_.c_str());
+    } else if (!paused_) {
+        ImGui::TextDisabled("running");
+    } else if (marks_.count() > 0) {
+        ImGui::TextColored(kChangedColour, "%d byte%s changed", marks_.count(), marks_.count() == 1 ? "" : "s");
+    } else {
+        ImGui::TextDisabled("no changes");
+    }
+
+    drawVariables(symbols, varsWidth);
+    ImGui::SameLine();
+    drawHexView();
+    ImGui::End();
+}
+
+void App::drawVariables(const SymbolTable* symbols, float width) {
+    const float ch = ImGui::CalcTextSize("0").x;
+    if (!ImGui::BeginChild("##variables", ImVec2(width, 0), ImGuiChildFlags_Borders)) {
+        ImGui::EndChild();
+        return;
+    }
+    if (!symbols) {
+        ImGui::TextDisabled("Names need a game opened\nfrom its .asm file.");
+    } else if (symbols->variables().empty()) {
+        ImGui::TextDisabled("The program has no variables\n(labels in .ram).");
+    }
+    const std::vector<Variable> none;
+    const std::vector<Variable>& variables = symbols ? symbols->variables() : none;
+    const float valueX = ch * (kVariableNameCols + 1);
+    for (size_t i = 0; i < variables.size(); ++i) {
+        const Variable& v = variables[i];
+        ImGui::PushID(int(i));
+        const bool shown = !hexTarget_.name.empty() ? hexTarget_.name == v.name : false;
+        if (ImGui::Selectable(v.name.c_str(), shown, 0, ImVec2(valueX - ImGui::GetStyle().ItemSpacing.x, 0))) {
+            sendHexView({v.name, 0, v.addr});
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s at $%04X, %d byte%s\nClick to show it in the hex view", v.name.c_str(), v.addr, v.size, v.size == 1 ? "" : "s");
+        const int shownBytes = std::min(v.size, kMaxVariableBytes);
+        for (int k = 0; k < shownBytes; ++k) {
+            if (k == 0) ImGui::SameLine(valueX);
+            else if (k % 8 == 0) ImGui::SetCursorPosX(valueX);  // the next row of a long array lines up under the first
+            else ImGui::SameLine(0, 0);
+            const uint16_t a = uint16_t(v.addr + k);
+            char text[8];
+            std::snprintf(text, sizeof text, "%02X ", machine_.peek(a));
+            ImGui::PushStyleColor(ImGuiCol_Text, marks_.changed(a) ? kChangedColour : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+            ImGui::TextUnformatted(text);
+            ImGui::PopStyleColor();
+        }
+        if (v.size == 1) {
+            ImGui::SameLine(0, 0);
+            ImGui::TextDisabled("(%u)", machine_.peek(v.addr));
+        } else if (v.size == 2) {
+            ImGui::SameLine(0, 0);
+            ImGui::TextDisabled("= $%04X", machine_.peek(v.addr) | (machine_.peek(uint16_t(v.addr + 1)) << 8));
+        } else if (v.size > shownBytes) {
+            ImGui::TextDisabled("%*s... %d bytes, see the hex view", kVariableNameCols + 1, "", v.size);
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+}
+
+void App::drawHexView() {
+    if (!ImGui::BeginChild("##hex", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+        ImGui::EndChild();
+        return;
+    }
+    if (!hexTargetSet_) {
+        // Nothing asked for yet: the first variable, or the start of work RAM.
+        const SymbolTable* symbols = runningSymbols();
+        if (symbols && !symbols->variables().empty()) {
+            const Variable& v = symbols->variables().front();
+            sendHexView({v.name, 0, v.addr});
+        } else {
+            sendHexView({"", 0, cobble::mem::kRamStart});
+        }
+    }
+    const float line = ImGui::GetTextLineHeightWithSpacing();
+    const int rows = std::max(1, int(ImGui::GetContentRegionAvail().y / line));
+    if (ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0) {
+        const int step = ImGui::GetIO().MouseWheel > 0 ? -kHexBytesPerRow : kHexBytesPerRow;
+        sendHexView({"", 0, uint16_t((hexTarget_.addr & ~0xF) + step)});
+    }
+    const ImVec4 normal = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    const ImVec4 dim = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+    const ImVec4 targetColour(0.5f, 0.9f, 1.0f, 1.0f);
+    const uint32_t first = hexTarget_.addr & ~0xFu;
+    for (int r = 0; r < rows; ++r) {
+        const uint32_t base = first + uint32_t(r * kHexBytesPerRow);
+        if (base > 0xFFFF) break;
+        char head[16];
+        std::snprintf(head, sizeof head, "%04X  ", base);
+        ImGui::PushStyleColor(ImGuiCol_Text, dim);
+        ImGui::TextUnformatted(head);
+        ImGui::PopStyleColor();
+        for (int k = 0; k < kHexBytesPerRow; ++k) {
+            const uint16_t a = uint16_t(base + uint32_t(k));
+            char text[8];
+            std::snprintf(text, sizeof text, "%02X ", machine_.peek(a));
+            ImGui::SameLine(0, 0);
+            ImGui::PushStyleColor(ImGuiCol_Text, marks_.changed(a) ? kChangedColour : a == hexTarget_.addr ? targetColour : normal);
+            ImGui::TextUnformatted(text);
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("$%04X = %02X (%u)%s", a, machine_.peek(a), machine_.peek(a), marks_.changed(a) ? "  changed since the last stop" : "");
+            }
+        }
     }
     ImGui::EndChild();
 }

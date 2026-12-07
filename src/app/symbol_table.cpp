@@ -18,7 +18,8 @@ void sortNames(std::vector<std::string>& names) {
 
 }  // namespace
 
-SymbolTable::SymbolTable(const std::map<std::string, int64_t>& symbols, const std::set<std::string>& labels) {
+SymbolTable::SymbolTable(const std::map<std::string, int64_t>& symbols, const std::set<std::string>& labels,
+                         const std::map<uint16_t, int>& ramBlocks) {
     for (const auto& [name, value] : symbols) {
         if (value < 0 || value > 0xFFFF) continue;
         if (labels.count(name)) {
@@ -32,6 +33,14 @@ SymbolTable::SymbolTable(const std::map<std::string, int64_t>& symbols, const st
     }
     for (auto& entry : labels_) sortNames(entry.second);
     for (auto& entry : constants_) sortNames(entry.second);
+    for (const auto& [addr, names] : labels_) {
+        if (addr < kRamStart || addr >= kRamEnd) continue;
+        const auto block = ramBlocks.find(addr);
+        if (!ramBlocks.empty() && block == ramBlocks.end()) continue;
+        for (const std::string& name : names) {
+            variables_.push_back({name, addr, block == ramBlocks.end() ? 1 : std::min<int>(block->second, kRamEnd - addr)});
+        }
+    }
 }
 
 size_t SymbolTable::longestName() const {

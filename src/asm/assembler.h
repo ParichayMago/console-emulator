@@ -29,6 +29,8 @@ struct AsmResult {
     // The names in `symbols` that are labels (an address), not constants. Local labels are listed
     // as "routine@name", the way they appear in `symbols`.
     std::set<std::string> labels;
+    // The space reserved in .ram by each .ds, by its first address: the variables and their sizes.
+    std::map<uint16_t, int> ramBlocks;
 };
 
 // Assembles a source file; .include and .incbin paths are relative to the including file.
@@ -48,6 +50,7 @@ struct CartridgeBuild {
     std::vector<std::string> dependencies;   // see AsmResult
     std::map<std::string, int64_t> symbols;
     std::set<std::string> labels;            // see AsmResult
+    std::map<uint16_t, int> ramBlocks;       // see AsmResult
 };
 
 // assembleFile plus the cartridge header. The title is titleOverride, else .title, else the file's

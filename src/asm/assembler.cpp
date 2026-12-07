@@ -416,6 +416,7 @@ public:
         res.title = title_;
         res.symbols = symbols_;
         res.labels = labels_;
+        res.ramBlocks = ramBlocks_;
         return res;
     }
 
@@ -433,6 +434,7 @@ private:
         final_ = final;
         romPc_ = 0;
         ramPc_ = kRamStart;
+        ramBlocks_.clear();
         inRam_ = false;
         scope_.clear();
         definedThisPass_.clear();
@@ -692,6 +694,7 @@ private:
             if (count < 0 || count > 0x10000) throw AsmError{".ds count out of range"};
             if (inRam_) {
                 if (parts.size() == 2) throw AsmError{".ds in .ram cannot have a fill value"};
+                if (count > 0) ramBlocks_.emplace(uint16_t(ramPc_), int(count));
                 ramPc_ += count;
                 if (ramPc_ > kRamEnd) throw AsmError{"RAM is full: reserved space past $BFFF"};
             } else {
@@ -864,6 +867,7 @@ private:
     std::map<std::string, PngTiles> pngs_;
     std::map<std::string, int64_t> symbols_;
     std::set<std::string> labels_;
+    std::map<uint16_t, int> ramBlocks_;
     std::set<std::string> definedThisPass_;
     std::vector<std::string> errors_;
     std::vector<Diagnostic> diagnostics_;
@@ -910,6 +914,7 @@ CartridgeBuild buildCartridgeFromSource(const std::string& path, const std::stri
     b.dependencies = std::move(res.dependencies);
     b.symbols = std::move(res.symbols);
     b.labels = std::move(res.labels);
+    b.ramBlocks = std::move(res.ramBlocks);
     if (res.ok && res.rom.size() < kMinRomSize) {
         const std::string msg = "program is empty; it needs at least the reset and vblank vectors";
         b.errors.push_back(path + ": " + msg);

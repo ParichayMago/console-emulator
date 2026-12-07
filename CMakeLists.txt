@@ -67,7 +67,7 @@ cobble_cartridge(orchard ${CMAKE_SOURCE_DIR}/carts/orchard/orchard.asm)
 
 # Front-end helpers that need neither SDL nor ImGui, so the tests can use them.
 add_library(cobble_app_support STATIC src/app/breakpoints.cpp src/app/cart_path.cpp src/app/file_watcher.cpp src/app/listing.cpp
-  src/app/live_source.cpp src/app/panel_layout.cpp src/app/recent_files.cpp src/app/screenshot.cpp
+  src/app/live_source.cpp src/app/memory_view.cpp src/app/panel_layout.cpp src/app/recent_files.cpp src/app/screenshot.cpp
   src/app/symbol_table.cpp)
 target_include_directories(cobble_app_support PUBLIC src/app)
 target_include_directories(cobble_app_support SYSTEM PRIVATE third_party/stb)
@@ -105,6 +105,7 @@ if(COBBLE_BUILD_TESTS)
       tests/test_listing.cpp
       tests/test_live_source.cpp
       tests/test_machine.cpp
+      tests/test_memory_view.cpp
       tests/test_orchard.cpp
       tests/test_panel_layout.cpp
       tests/test_png_tiles.cpp

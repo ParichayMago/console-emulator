@@ -44,7 +44,7 @@ bool LiveSource::build(bool freshWatch) {
         std::string error;
         if (cobble::parseCartridge(b.file, cart, error)) {
             cartridge_ = std::move(cart);
-            symbols_ = SymbolTable(b.symbols, b.labels);
+            symbols_ = SymbolTable(b.symbols, b.labels, b.ramBlocks);
             lastOk_ = hasGood_ = true;
             diagnostics_.clear();
         } else {
