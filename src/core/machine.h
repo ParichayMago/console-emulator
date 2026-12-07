@@ -1,0 +1,141 @@
+// The whole console: memory map, video, I/O registers, DMA and the CPU (docs/cobble.md).
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "cartridge.h"
+#include "cpu.h"
+
+namespace cobble {
+
+constexpr int kScreenWidth = 192;
+constexpr int kScreenHeight = 128;
+constexpr int kCyclesPerLine = 400;
+constexpr int kLinesPerFrame = 160;
+constexpr int kVisibleLines = 128;
+constexpr int kCyclesPerFrame = kCyclesPerLine * kLinesPerFrame;  // 64,000
+constexpr int kFramesPerSecond = 60;
+constexpr int kCpuHz = kCyclesPerFrame * kFramesPerSecond;         // 3,840,000
+
+namespace mem {
+constexpr uint16_t kRamStart = 0xA000;
+constexpr uint16_t kTiles = 0xC000;
+constexpr uint16_t kMap = 0xE000;
+constexpr uint16_t kSprites = 0xE400;
+constexpr uint16_t kPalette = 0xE500;
+constexpr uint16_t kVideoEnd = 0xE520;  // first address after video memory
+constexpr uint16_t kRamSize = 0x2000;
+constexpr uint16_t kVideoSize = kVideoEnd - kTiles;
+}  // namespace mem
+
+namespace io {
+constexpr uint16_t kPad = 0xFF00;
+constexpr uint16_t kScx = 0xFF02;
+constexpr uint16_t kScy = 0xFF03;
+constexpr uint16_t kLine = 0xFF04;
+constexpr uint16_t kVctrl = 0xFF05;
+constexpr uint16_t kIrq = 0xFF06;
+constexpr uint16_t kRand = 0xFF08;
+constexpr uint16_t kFrame = 0xFF09;
+constexpr uint16_t kDmaSrc = 0xFF10;
+constexpr uint16_t kDmaDst = 0xFF12;
+constexpr uint16_t kDmaLen = 0xFF14;
+constexpr uint16_t kDmaCtl = 0xFF16;
+constexpr uint16_t kDebug = 0xFF20;
+}  // namespace io
+
+enum PadButton : uint8_t {
+    kPadUp = 0x01,
+    kPadDown = 0x02,
+    kPadLeft = 0x04,
+    kPadRight = 0x08,
+    kPadA = 0x10,
+    kPadB = 0x20,
+    kPadSelect = 0x40,
+    kPadStart = 0x80,
+};
+
+extern const std::array<uint16_t, 16> kDefaultPalette;
+
+// Converts a $0RGB palette value to 0xAARRGGBB.
+uint32_t paletteToArgb(uint16_t rgb12);
+
+class Machine : public Bus {
+public:
+    Machine();
+
+    // Copies the cartridge's ROM into the machine and resets it.
+    void insertCartridge(const Cartridge& cart);
+    void ejectCartridge();
+    bool hasCartridge() const { return hasCart_; }
+    const std::string& title() const { return title_; }
+
+    void reset();
+
+    // Runs until the next frame is complete (the start of vertical blank).
+    void runFrame();
+
+    // Executes one CPU instruction, taking a pending interrupt first if enabled. A halted or faulted
+    // CPU instead idles to the end of the current line. Returns the cycles that passed.
+    int stepInstruction();
+
+    // Bus interface: reads and writes with all side effects (I/O, DMA, RAND).
+    uint8_t read(uint16_t addr) override;
+    void write(uint16_t addr, uint8_t value) override;
+
+    // Reads memory the way the CPU would see it, without side effects (for debuggers).
+    uint8_t peek(uint16_t addr) const;
+
+    void setPad(uint8_t buttons) { pad_ = buttons; }
+    uint8_t pad() const { return pad_; }
+
+    // The last composed picture, one 0xAARRGGBB value per pixel, row by row.
+    const std::array<uint32_t, kScreenWidth * kScreenHeight>& frame() const { return frame_; }
+
+    // Returns and clears everything written to the DEBUG register since the last call.
+    std::string takeDebugOutput();
+
+    Cpu cpu;
+
+    uint64_t totalCycles() const { return totalCycles_; }
+    uint64_t framesCompleted() const { return framesCompleted_; }
+    int line() const { return line_; }
+    int lineCycle() const { return lineCycle_; }
+    bool irqPending() const { return irqPending_; }
+
+private:
+    void tick(int cycles);
+    void startLine();
+    void renderLine(int y);
+    void runDma(uint8_t command);
+    uint8_t readIo(uint16_t addr, bool sideEffects);
+
+    std::vector<uint8_t> rom_;
+    std::string title_;
+    bool hasCart_ = false;
+
+    std::array<uint8_t, mem::kRamSize> ram_{};
+    std::array<uint8_t, mem::kVideoSize> video_{};  // $C000-$E51F
+
+    uint8_t pad_ = 0;
+    uint8_t scx_ = 0, scy_ = 0, vctrl_ = 0x03, frameCounter_ = 0;
+    bool irqPending_ = false;
+    uint16_t rand_ = 0xACE1;
+    uint16_t dmaSrc_ = 0, dmaDst_ = 0, dmaLen_ = 0;
+    bool dmaActive_ = false;
+    int dmaStall_ = 0;
+    std::string debugOut_;
+
+    int line_ = 0;
+    int lineCycle_ = 0;
+    uint64_t totalCycles_ = 0;
+    uint64_t framesCompleted_ = 0;
+    bool frameDone_ = false;
+
+    std::array<uint32_t, kScreenWidth * kScreenHeight> frame_{};
+};
+
+}  // namespace cobble

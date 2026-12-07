@@ -1,1 +1,103 @@
-Console emulator: a desktop emulator and debugger for our made-up games console.
+# Cobble
+
+The Cobble is our own small 8-bit games console: an 8-bit CPU with 16-bit addresses, a 192×128 screen
+of 8×8 tiles and sprites in 16 colours, one controller (d-pad, A, B, Select, Start) and single-file
+cartridges. This repository holds its specification, a desktop emulator with a small debugger, an
+assembler, and a test cartridge.
+
+* [docs/cobble.md](docs/cobble.md) — the hardware: processor and opcodes, memory map, video,
+  I/O registers, controller and the `.cob` cartridge format. The emulator follows this document.
+* [docs/assembler.md](docs/assembler.md) — how to write programs for `cobble-asm`.
+* [carts/testpic/testpic.asm](carts/testpic/testpic.asm) — the test cartridge: a little landscape
+  with drifting clouds and a person you can walk left and right.
+
+## Building
+
+You need CMake 3.16 or newer, a C++17 compiler, SDL2 (`libsdl2-dev`) and Dear ImGui built with its
+SDL2 and SDL_Renderer backends and installed as a CMake package (`find_package(imgui)`, target
+`imgui::imgui`). The unit tests use doctest and are skipped if it isn't installed.
+
+```sh
+cmake -S . -B build
+cmake --build build -j
+```
+
+Everything the build produces goes into `build/`; CMake refuses to configure anywhere else.
+If ImGui is installed somewhere CMake doesn't look, add `-Dimgui_DIR=<prefix>/lib/cmake/imgui`
+(or `-DCMAKE_PREFIX_PATH=<prefix>`). To build only the core, assembler and tests, add
+`-DCOBBLE_BUILD_APP=OFF`.
+
+The build produces:
+
+| Path                       | What                                           |
+|----------------------------|------------------------------------------------|
+| `build/bin/cobble`         | The emulator                                   |
+| `build/bin/cobble-asm`     | The assembler                                  |
+| `build/bin/cobble_tests`   | Unit tests (also run by `ctest --test-dir build`) |
+| `build/carts/testpic.cob`  | The test cartridge (and `testpic.sym`, its symbols) |
+
+## Running
+
+```sh
+build/bin/cobble build/carts/testpic.cob
+```
+
+Or start `build/bin/cobble` on its own and open a cartridge with **File > Open** (Ctrl+O), or drop a
+`.cob` file on the window.
+
+The emulator watches the open cartridge file. When you rebuild it, the new version is loaded and
+started from reset by itself, and the status bar says `Reloaded <file> at <time>`. If the new file
+can't be loaded (for example, the build failed half-way), the previous version keeps running, the
+status bar says why (hover over it for details), and the next good build is picked up as usual.
+
+| Key                    | Does                                   |
+|------------------------|----------------------------------------|
+| Arrow keys             | D-pad                                  |
+| Z / X                  | A / B                                  |
+| Right Shift / Enter    | Select / Start                         |
+| Ctrl+O                 | Open a cartridge                       |
+| Ctrl+R                 | Reset                                  |
+| F5                     | Pause / continue                       |
+| F6 / F7                | Step one frame / one instruction (while paused) |
+| Ctrl+Q                 | Quit                                   |
+
+A game controller works too. **View** has window sizes (1× to 6×) and three panels: **CPU**
+(registers, flags, video line, disassembly at PC, step buttons), **Debug output** (text the game
+writes to the `DEBUG` register) and **Cartridge info**. If the CPU hits an undefined opcode it
+stops; the status bar shows where, and Ctrl+R resets.
+
+Command-line options (`cobble --help`):
+
+```
+--debug            open the CPU and debug output windows
+--scale N          initial window size as a multiple of 192x128 (1-8, default 4)
+--frames N         run N frames as fast as possible, then quit
+--screenshot FILE  with --frames, save a BMP of the window (or of the console screen with --headless)
+--headless         no window: run the console only; prints debug output, exit status 3 on a CPU fault
+```
+
+For example, `cobble --headless --frames 60 --screenshot shot.bmp game.cob` checks that a game boots
+and saves what it shows after one second.
+
+## Writing a game
+
+```sh
+build/bin/cobble-asm mygame.asm -o mygame.cob
+build/bin/cobble mygame.cob
+```
+
+Start from `carts/testpic/testpic.asm`: it shows the vectors, setting up tiles and the map with DMA,
+sprites, reading the pad, a vblank interrupt handler and a `HALT`-per-frame main loop. To add another
+cartridge to the build, put it in `carts/<name>/<name>.asm` and add
+`cobble_cartridge(<name> ${CMAKE_SOURCE_DIR}/carts/<name>/<name>.asm)` to `CMakeLists.txt`.
+
+## Source layout
+
+| Path         | Contents                                                              |
+|--------------|-----------------------------------------------------------------------|
+| `src/core`   | The console: CPU, memory map, video, I/O, DMA, cartridge loader, instruction table |
+| `src/asm`    | The assembler (library and `cobble-asm` command)                       |
+| `src/app`    | The SDL2 + Dear ImGui emulator window                                  |
+| `tests`      | doctest unit tests for all of the above, including the test cartridge  |
+| `carts`      | Cartridge sources                                                      |
+| `docs`       | The specification and the assembler manual                             |
