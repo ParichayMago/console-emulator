@@ -112,7 +112,7 @@ void App::shutdown() {
 
 int App::run() {
     if (!init()) return 1;
-    if (!options_.cartPath.empty() && !loadCartridge(options_.cartPath) && options_.quitAfterFrames >= 0) return 1;
+    if (!options_.cartPath.empty() && !openCartridge(options_.cartPath) && options_.quitAfterFrames >= 0) return 1;
 
     int exitCode = 0;
     lastCounter_ = SDL_GetPerformanceCounter();
@@ -173,7 +173,7 @@ void App::handleEvent(const SDL_Event& e) {
             if (e.window.event == SDL_WINDOWEVENT_CLOSE && e.window.windowID == SDL_GetWindowID(window_)) running_ = false;
             break;
         case SDL_DROPFILE:
-            loadCartridge(e.drop.file);
+            openCartridge(e.drop.file);
             SDL_free(e.drop.file);
             break;
         case SDL_KEYDOWN:
@@ -205,14 +205,14 @@ void App::handleShortcut(const SDL_Keysym& key) {
         std::error_code ec;
         if (i < recent_.paths().size() && std::filesystem::is_regular_file(recent_.paths()[i], ec)) {
             const std::string path = recent_.paths()[i];  // loadCartridge reorders the list
-            loadCartridge(path);
+            openCartridge(path);
         }
     } else if (ctrl && key.sym == SDLK_r) {
         reset();
     } else if (ctrl && key.sym == SDLK_q) {
         running_ = false;
     } else if (key.sym == SDLK_F5) {
-        paused_ = !paused_;
+        setPaused(!paused_);
     } else if (key.sym == SDLK_F6 && paused_ && machine_.hasCartridge()) {
         runOneFrame();
     } else if (key.sym == SDLK_F12) {
@@ -255,15 +255,19 @@ uint8_t App::readPad() const {
 }
 
 void App::emulate(double seconds) {
+    if (paused_ || !machine_.hasCartridge()) {
+        // Time spent stopped is not part of any measurement: start the fps count afresh on resume.
+        frameAccumulator_ = 0;
+        emulatedFps_ = 0;
+        framesThisSecond_ = 0;
+        fpsTimer_ = 0;
+        return;
+    }
     fpsTimer_ += seconds;
     if (fpsTimer_ >= 1.0) {
         emulatedFps_ = float(framesThisSecond_ / fpsTimer_);
         framesThisSecond_ = 0;
         fpsTimer_ = 0;
-    }
-    if (paused_ || !machine_.hasCartridge()) {
-        frameAccumulator_ = 0;
-        return;
     }
     // Keep emulated time locked to real time at 60 frames per second; after a stall (window drag,
     // breakpoint in a debugger) drop the backlog instead of fast-forwarding through it.
@@ -323,6 +327,25 @@ bool App::loadCartridge(const std::string& path, std::string* errorOut) {
     return true;
 }
 
+void App::setPaused(bool paused) {
+    paused_ = paused;
+    // The note added to a reload message while paused is out of date once emulation runs again.
+    const std::string hint = " - paused, F5 to start";
+    if (!paused && message_.size() >= hint.size() && message_.compare(message_.size() - hint.size(), hint.size(), hint) == 0) {
+        message_.erase(message_.size() - hint.size());
+        const size_t note = messageDetail_.find("\nEmulation was paused");
+        if (note != std::string::npos) messageDetail_.erase(note);
+    }
+}
+
+// A cartridge the user asked for: load it and let it run, even if the previous game was paused
+// (a paused, freshly reset machine shows only a black screen).
+bool App::openCartridge(const std::string& path) {
+    if (!loadCartridge(path)) return false;
+    setPaused(false);
+    return true;
+}
+
 void App::reloadChangedCartridge() {
     char when[16];
     const std::time_t t = std::time(nullptr);
@@ -333,6 +356,12 @@ void App::reloadChangedCartridge() {
         message_ = "Reloaded " + name + " at " + when;
         if (!cartWarnings_.empty()) message_ += " (with warnings, see View > Cartridge info)";
         messageDetail_ = cartPath_ + " changed on disk and was loaded again.";
+        if (paused_) {
+            // Rebuilding should not break into a debugging session, so the pause stays; but the reset
+            // machine has nothing on screen yet, so say why.
+            message_ += " - paused, F5 to start";
+            messageDetail_ += "\nEmulation was paused and stays paused; the new version starts from reset when you press F5.";
+        }
         messageIsError_ = false;
         std::fprintf(stderr, "cobble: %s changed on disk, reloaded\n", cartPath_.c_str());
     } else {
@@ -404,9 +433,19 @@ void App::drawUi() {
             ImVec2(vp->Pos.x + (vp->Size.x - size.x) * 0.5f, vp->Pos.y + (vp->Size.y - size.y) * 0.5f),
             IM_COL32(200, 200, 210, 255), text);
     }
+    // A paused console that has not finished a frame since it was loaded or reset has nothing on
+    // screen but black; say why instead of leaving a blank picture.
+    if (machine_.hasCartridge() && paused_ && machine_.framesCompleted() == 0 && !machine_.cpu.faulted) {
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        const char* text = "Paused before the first frame.\nPress F5 to start, or F6 / F7 to step.";
+        const ImVec2 size = ImGui::CalcTextSize(text);
+        const ImVec2 pos(vp->Pos.x + (vp->Size.x - size.x) * 0.5f,
+                         vp->Pos.y + menuHeight_ + (vp->Size.y - menuHeight_ - statusHeight_ - size.y) * 0.5f);
+        ImGui::GetBackgroundDrawList()->AddText(pos, IM_COL32(230, 200, 90, 255), text);
+    }
 
     std::string chosen;
-    if (browser_.draw(chosen)) loadCartridge(chosen);
+    if (browser_.draw(chosen)) openCartridge(chosen);
 }
 
 void App::drawMenuBar() {
@@ -419,7 +458,7 @@ void App::drawMenuBar() {
                                             : std::filesystem::path(cartPath_).parent_path().string());
         }
         drawRecentMenu();
-        if (ImGui::MenuItem("Reload", nullptr, false, !cartPath_.empty())) loadCartridge(cartPath_);
+        if (ImGui::MenuItem("Reload", nullptr, false, !cartPath_.empty())) openCartridge(cartPath_);
         if (ImGui::MenuItem("Save screenshot", "F12", false, cart)) saveScreenshot();
         if (ImGui::MenuItem("Eject", nullptr, false, cart)) {
             machine_.ejectCartridge();
@@ -435,7 +474,7 @@ void App::drawMenuBar() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Console")) {
-        if (ImGui::MenuItem("Pause", "F5", paused_)) paused_ = !paused_;
+        if (ImGui::MenuItem("Pause", "F5", paused_)) setPaused(!paused_);
         if (ImGui::MenuItem("Reset", "Ctrl+R", false, cart)) reset();
         ImGui::Separator();
         if (ImGui::MenuItem("Step frame", "F6", false, cart && paused_)) runOneFrame();
@@ -488,7 +527,7 @@ void App::drawRecentMenu() {
     if (ImGui::MenuItem("Clear list")) recent_.clear();
     ImGui::EndMenu();
     if (!forget.empty()) recent_.remove(forget);
-    if (!open.empty()) loadCartridge(open);
+    if (!open.empty()) openCartridge(open);
 }
 
 void App::drawStatusBar() {
@@ -601,7 +640,7 @@ void App::drawCpuWindow() {
     const cobble::Cpu& c = machine_.cpu;
     const bool cart = machine_.hasCartridge();
 
-    if (ImGui::Button(paused_ ? "Continue" : "Pause")) paused_ = !paused_;
+    if (ImGui::Button(paused_ ? "Continue" : "Pause")) setPaused(!paused_);
     ImGui::SameLine();
     ImGui::BeginDisabled(!paused_ || !cart);
     if (ImGui::Button("Step")) machine_.stepInstruction();

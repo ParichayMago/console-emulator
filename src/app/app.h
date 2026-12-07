@@ -40,6 +40,8 @@ private:
     void runOneFrame();
     void collectDebugOutput();
     bool loadCartridge(const std::string& path, std::string* errorOut = nullptr);
+    bool openCartridge(const std::string& path);
+    void setPaused(bool paused);
     void reloadChangedCartridge();
     void saveScreenshot();
     void reset();

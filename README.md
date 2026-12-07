@@ -70,7 +70,7 @@ status bar says why (hover over it for details), and the next good build is pick
 | Ctrl+1 … Ctrl+8        | Open one of the recent cartridges      |
 | Ctrl+R                 | Reset                                  |
 | F12                    | Save the screen as a PNG               |
-| F5                     | Pause / continue                       |
+| F5                     | Pause / continue (opening a cartridge always starts it running) |
 | F6 / F7                | Step one frame / one instruction (while paused) |
 | Ctrl+Q                 | Quit                                   |
 
