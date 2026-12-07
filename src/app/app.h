@@ -113,12 +113,14 @@ private:
         bool placed = false;     // checked against the other open panels since it was opened (the About panel)
         bool userMoved = false;  // dragged out of the column since it was opened
         float x = 0, y = 0, w = 0, h = 0;
+        float wantH = 0;  // the height its content needs, which a window too short for it cuts down to h
     };
     std::array<PanelState, kPanelCount> panels_{};
     std::array<PanelPos, kPanelCount> columnPos_{};  // where each panel goes in the column right of the picture
     float columnReserve_ = 0;    // width at the right of the window the column takes from the picture
     float columnBottom_ = 0;     // below the last panel of the column
-    float pictureScale_ = 0;     // size the picture was last drawn at, outside of a window resize
+    float pictureScale_ = 0;     // size the picture had when the window was last resized: the size to keep
+    float viewW_ = 0, viewH_ = 0;  // window size when the picture was last drawn
     int fitSettleFrames_ = 0;    // frames to wait for the window to take a new size
     int lastFitW_ = 0, lastFitH_ = 0;
     bool scrollConsole_ = false;

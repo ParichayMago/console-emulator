@@ -745,7 +745,13 @@ void App::drawScreen() {
     float scale = std::min(availW / cobble::kScreenWidth, availH / cobble::kScreenHeight);
     if (scale >= 1.0f) scale = std::floor(scale);  // whole-number scaling keeps every pixel the same size
     if (scale <= 0) return;
-    if (fitSettleFrames_ == 0) pictureScale_ = scale;
+    // The picture's size is what a window resize left it at, not what a panel taking room beside it
+    // has squeezed it to since: the window is grown back to that size (layoutPanelColumn).
+    if (vp->Size.x != viewW_ || vp->Size.y != viewH_) {
+        viewW_ = vp->Size.x;
+        viewH_ = vp->Size.y;
+        pictureScale_ = scale;
+    }
     const float w = cobble::kScreenWidth * scale, h = cobble::kScreenHeight * scale;
     SDL_FRect dst{(availW - w) * 0.5f, menuHeight_ + (availH - h) * 0.5f, w, h};
     SDL_RenderCopyF(renderer_, screen_, nullptr, &dst);
@@ -792,14 +798,30 @@ void App::layoutPanelColumn() {
     // Grow (never shrink) to show the picture at the size it has now beside the column, and the column
     // from the top to the last panel. A screen too small for that gets as much as it has.
     WindowSize limit{1 << 20, 1 << 20};
-    SDL_Rect usable;
-    if (SDL_GetDisplayUsableBounds(SDL_GetWindowDisplayIndex(window_), &usable) == 0) limit = {usable.w, usable.h - 40};
-    const int needW = int(std::ceil(cobble::kScreenWidth * std::max(pictureScale_, 1.0f) + columnReserve_));
-    const int needH = int(std::ceil(column.bottom + statusHeight_));
+    SDL_Rect usable{0, 0, 1 << 20, 1 << 20};
+    int top = 30, left = 0, bottom = 0, right = 0;  // the window's frame, if the window manager won't say
+    const bool haveScreen = SDL_GetDisplayUsableBounds(SDL_GetWindowDisplayIndex(window_), &usable) == 0;
+    SDL_GetWindowBordersSize(window_, &top, &left, &bottom, &right);
+    if (haveScreen) limit = {usable.w - left - right, usable.h - top - bottom};
+    // A panel the window is too short for is cut down to the window; its content's height is what it needs.
+    float cutOff = 0;
+    for (int i : members) cutOff += std::max(0.0f, panels_[size_t(i)].wantH - panels_[size_t(i)].h);
+    const float picture = std::max(pictureScale_, 1.0f);
+    const int needW = int(std::ceil(cobble::kScreenWidth * picture + columnReserve_));
+    const int needH = int(std::ceil(std::max(column.bottom + cutOff + statusHeight_,
+                                             cobble::kScreenHeight * picture + menuHeight_ + statusHeight_)));
     const WindowSize now{int(vp->Size.x), int(vp->Size.y)};
     const WindowSize want = growWindowToFit(now, limit, needW, needH);
     if ((want.w != now.w || want.h != now.h) && (want.w != lastFitW_ || want.h != lastFitH_)) {
         SDL_SetWindowSize(window_, want.w, want.h);
+        if (haveScreen) {  // the new size must not run off the screen
+            int x, y;
+            SDL_GetWindowPosition(window_, &x, &y);
+            const int maxX = usable.x + usable.w - right - want.w, maxY = usable.y + usable.h - bottom - want.h;
+            x = std::max(usable.x + left, std::min(x, maxX));
+            y = std::max(usable.y + top, std::min(y, maxY));
+            SDL_SetWindowPosition(window_, x, y);
+        }
         lastFitW_ = want.w;
         lastFitH_ = want.h;
         fitSettleFrames_ = 30;
@@ -947,6 +969,9 @@ void App::drawCpuWindow() {
     }
     for (; shown < kListingLines; ++shown) ImGui::TextUnformatted(" ");  // keep the panel's height steady
     drawBreakpoints(symbols);
+    const ImGuiWindow* win = ImGui::GetCurrentWindowRead();
+    panels_[kPanelCpu].wantH = win->ContentSize.y + 2 * win->WindowPadding.y + win->DecoOuterSizeY1 + win->DecoOuterSizeY2 -
+                               win->ScrollbarSizes.y;
     ImGui::End();
 }
 
