@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 
@@ -15,6 +16,7 @@
 #include "listing.h"
 #include "panel_layout.h"
 #include "screenshot.h"
+#include "tile_inspector.h"
 
 namespace {
 
@@ -408,9 +410,14 @@ bool App::loadCartridge(const std::string& path, std::string* errorOut) {
 }
 
 void App::installCartridge(const cobble::Cartridge& cart, const std::string& path) {
-    if (path != cartPath_) {  // addresses and names of another game mean nothing here
+    // A reset, reload or rebuild of the running game, or opening it again by another path, keeps the
+    // breakpoints, write watches, Memory address and the picture's sprite filter. Another game gets none
+    // of them: its addresses and names mean nothing here, and it is shown with its full picture.
+    if (!sameCartridgeFile(path, cartPath_)) {
         breakpoints_.clear();
         hexTargetSet_ = false;
+        tileLink_.unlink();
+        machine_.setSpritesHidden(false);
     }
     machine_.insertCartridge(cart);
     marks_.reset(machine_);
@@ -613,6 +620,12 @@ void App::saveTiles() {
     std::fprintf(stderr, "cobble: %s\n", messageDetail_.c_str());
 }
 
+// Only the picture changes: the game's memory and registers are not touched (Machine::setSpritesHidden).
+void App::setSpritesHidden(bool hidden) {
+    machine_.setSpritesHidden(hidden);
+    if (machine_.hasCartridge()) machine_.redrawFrame();
+}
+
 void App::reset() {
     if (!machine_.hasCartridge()) return;
     machine_.reset();
@@ -653,6 +666,8 @@ void App::drawUi() {
     if (showConsole_) drawConsoleWindow();
     if (showCartridge_) drawCartridgeWindow();
     if (showBuild_) drawBuildWindow();
+    if (showTiles_) drawTileInspectorWindow();
+    else tileLink_.unlink();  // nothing shows the kept pixel any more
     if (showMemory_) drawMemoryWindow();
     if (showAbout_) drawAboutWindow();
 
@@ -736,6 +751,9 @@ void App::drawMenuBar() {
         ImGui::MenuItem("Debug output", nullptr, &showConsole_);
         ImGui::MenuItem("Cartridge info", nullptr, &showCartridge_);
         ImGui::MenuItem("Memory", nullptr, &showMemory_);
+        ImGui::MenuItem("Tile inspector", nullptr, &showTiles_);
+        bool hide = machine_.spritesHidden();
+        if (ImGui::MenuItem("Hide sprites in the picture", nullptr, &hide)) setSpritesHidden(hide);
         ImGui::MenuItem("Build errors", nullptr, &showBuild_);
         ImGui::EndMenu();
     }
@@ -799,6 +817,11 @@ void App::drawStatusBar() {
             if (emulatedFps_ > 0) ImGui::Text("Running  %.0f fps", double(emulatedFps_));
             else ImGui::TextUnformatted("Running");
         }
+        if (machine_.spritesHidden()) {
+            ImGui::SameLine(0, 24);
+            ImGui::TextColored(kWarnColour, "Sprites hidden (View only)");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The picture is drawn without sprites. The game's memory is not changed.\nTurn off in View > Hide sprites in the picture.");
+        }
         if (!message_.empty()) {
             ImGui::SameLine(0, 24);
             ImGui::TextColored(messageIsError_ ? kErrorColour : kWarnColour, "%s", message_.c_str());
@@ -809,23 +832,32 @@ void App::drawStatusBar() {
     ImGui::PopStyleVar(3);
 }
 
-void App::drawScreen() {
-    if (!machine_.hasCartridge()) return;
+// Where the picture is in the window, and its scale. False when there is nothing to draw.
+bool App::pictureRect(SDL_FRect& rect, float& scale) const {
+    if (!machine_.hasCartridge()) return false;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float availW = float(pictureAreaWidth());
     const float availH = vp->Size.y - menuHeight_ - statusHeight_ - bottomReserve_;
-    float scale = std::min(availW / cobble::kScreenWidth, availH / cobble::kScreenHeight);
+    scale = std::min(availW / cobble::kScreenWidth, availH / cobble::kScreenHeight);
     if (scale >= 1.0f) scale = std::floor(scale);  // whole-number scaling keeps every pixel the same size
-    if (scale <= 0) return;
+    if (scale <= 0) return false;
+    const float w = cobble::kScreenWidth * scale, h = cobble::kScreenHeight * scale;
+    rect = SDL_FRect{(availW - w) * 0.5f, menuHeight_ + (availH - h) * 0.5f, w, h};
+    return true;
+}
+
+void App::drawScreen() {
+    SDL_FRect dst;
+    float scale = 0;
+    if (!pictureRect(dst, scale)) return;
     // The picture's size is what a window resize left it at, not what a panel taking room beside it
     // has squeezed it to since: the window is grown back to that size (layoutPanelColumn).
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
     if (vp->Size.x != viewW_ || vp->Size.y != viewH_) {
         viewW_ = vp->Size.x;
         viewH_ = vp->Size.y;
         pictureScale_ = scale;
     }
-    const float w = cobble::kScreenWidth * scale, h = cobble::kScreenHeight * scale;
-    SDL_FRect dst{(availW - w) * 0.5f, menuHeight_ + (availH - h) * 0.5f, w, h};
     SDL_RenderCopyF(renderer_, screen_, nullptr, &dst);
 }
 
@@ -835,6 +867,7 @@ bool* App::panelFlag(Panel panel) {
         case kPanelConsole: return &showConsole_;
         case kPanelCartridge: return &showCartridge_;
         case kPanelBuild: return &showBuild_;
+        case kPanelTiles: return &showTiles_;
         case kPanelMemory: return &showMemory_;
         default: return &showAbout_;
     }
@@ -1140,7 +1173,9 @@ float App::memoryMinWidth() const {
 }
 
 // Points the hex view at a name or address, and remembers it for the next build.
-void App::sendHexView(const MemoryTarget& target) {
+// Points the hex view at a target. Paging keeps the bytes of a tile marked; anything else clears them.
+void App::sendHexView(const MemoryTarget& target, bool keepHighlight) {
+    if (!keepHighlight) tileLink_.unlink();
     hexTarget_ = target;
     hexTarget_.resolved = true;
     hexTargetSet_ = true;
@@ -1177,8 +1212,25 @@ void App::drawMemoryWindow() {
     ImGui::TextDisabled("Variables");
     ImGui::SameLine(varsWidth + st.ItemSpacing.x + st.WindowPadding.x);
     ImGui::SetNextItemWidth(ch * 20 + 2 * st.FramePadding.x);
+    char typedBefore[sizeof hexInput_];
+    std::memcpy(typedBefore, hexInput_, sizeof typedBefore);
     bool go = ImGui::InputTextWithHint("##hexgo", "name or $addr", hexInput_, sizeof hexInput_,
                                        ImGuiInputTextFlags_EnterReturnsTrue);
+    // Typing an address is choosing where to look: the Tile inspector's pixel stops steering the view. If
+    // the user gives up with Escape, the view goes back to the kept pixel's tile; an address confirmed
+    // with Enter (or a variable chosen) ends the link for good (sendHexView).
+    if (ImGui::IsItemDeactivated() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        TileInspection kept;
+        const TileInspection::Hit* hit = keptPixelHit(kept);
+        const bool wasSuspended = tileLink_.suspended();
+        if (wasSuspended && tileLink_.resume(hit)) showTileBytes(*hit);
+        if (wasSuspended) {
+            hexInput_[0] = '\0';
+            hexError_.clear();
+        }
+    } else if (std::memcmp(typedBefore, hexInput_, sizeof typedBefore) != 0) {
+        tileLink_.suspend();
+    }
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("Show memory from a variable (hist), a spot in it (hist+4), a constant (SPRITES) or an address ($E400).\n"
                           "Click a variable's name to show it here. The mouse wheel scrolls.\n"
@@ -1195,9 +1247,9 @@ void App::drawMemoryWindow() {
     }
     ImGui::SameLine();
     const int page = kHexBytesPerRow * kHexRows;
-    if (ImGui::Button("<")) sendHexView({"", 0, uint16_t((hexTarget_.addr & ~0xF) - page)});
+    if (ImGui::Button("<")) sendHexView({"", 0, uint16_t((hexTarget_.addr & ~0xF) - page)}, true);
     ImGui::SameLine();
-    if (ImGui::Button(">")) sendHexView({"", 0, uint16_t((hexTarget_.addr & ~0xF) + page)});
+    if (ImGui::Button(">")) sendHexView({"", 0, uint16_t((hexTarget_.addr & ~0xF) + page)}, true);
     ImGui::SameLine();
     if (!hexError_.empty()) {
         ImGui::TextColored(kErrorColour, "%s", hexError_.c_str());
@@ -1265,6 +1317,31 @@ void App::drawVariables(const SymbolTable* symbols, float width) {
     ImGui::EndChild();
 }
 
+// Opens the Memory panel on the 32 bytes of a tile, marks them, and marks the byte with the pixel the
+// Tile inspector is looking at. The pixel stays selected; nothing else changes.
+void App::showTileBytes(const TileInspection::Hit& hit) {
+    sendHexView({"", 0, hit.tileAddr});
+    tileLink_.link(hit);
+    showMemory_ = true;
+}
+
+// What is drawn at the kept pixel (in `storage`), or null: no pixel is kept, or nothing is drawn there.
+const TileInspection::Hit* App::keptPixelHit(TileInspection& storage) const {
+    SDL_FRect pic;
+    float scale = 0;
+    if (!tilePinned_ || !pictureRect(pic, scale)) return nullptr;
+    storage = inspectPixel(machine_, tilePinX_, tilePinY_);
+    return storage.shown >= 0 ? &storage.hits[size_t(storage.shown)] : nullptr;
+}
+
+// While the hex view is linked to the kept pixel, keeps it on what is drawn there: a pixel kept in another
+// tile moves the view to that tile, another pixel of the same tile only moves the frame, and a pixel
+// released (or with nothing drawn) takes the marks away. Paging the view by hand is left alone until the
+// tile changes.
+void App::followKeptPixel(const TileInspection::Hit* kept) {
+    if (tileLink_.follow(kept) == TileLink::Follow::Moved) sendHexView({"", 0, tileLink_.start()}, true);
+}
+
 void App::drawHexView() {
     if (!ImGui::BeginChild("##hex", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
         ImGui::EndChild();
@@ -1290,9 +1367,15 @@ void App::drawHexView() {
         ImGui::TextColored(kWarnColour, "'%s' is gone: old address %s", describeMemoryTarget(hexTarget_).c_str(), old);
         --rows;
     }
+    if (tileLink_.active()) {
+        ImGui::TextColored(kLabelColour, "Following the kept pixel (%d, %d): tile $%02X", tilePinX_, tilePinY_, tileLink_.tile());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Unlink")) tileLink_.unlink();
+        --rows;
+    }
     if (ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0) {
         const int step = ImGui::GetIO().MouseWheel > 0 ? -kHexBytesPerRow : kHexBytesPerRow;
-        sendHexView({"", 0, uint16_t((hexTarget_.addr & ~0xF) + step)});
+        sendHexView({"", 0, uint16_t((hexTarget_.addr & ~0xF) + step)}, true);
     }
     const ImVec4 normal = ImGui::GetStyleColorVec4(ImGuiCol_Text);
     const ImVec4 dim = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
@@ -1317,8 +1400,23 @@ void App::drawHexView() {
                                                                         : normal);
             ImGui::TextUnformatted(text);
             ImGui::PopStyleColor();
+            const int inTile = stale ? -1 : tileLink_.offsetOf(a);
+            const bool tileByte = inTile >= 0;
+            if (tileByte) {
+                const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                dl->AddRectFilled(lo, ImVec2(hi.x, hi.y), IM_COL32(90, 200, 150, 50));
+                if (a == tileLink_.pixelByte()) dl->AddRect(lo, ImVec2(hi.x, hi.y), IM_COL32(255, 255, 255, 255));
+            }
             if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("$%04X = %02X (%u)%s", a, machine_.peek(a), machine_.peek(a), marks_.changed(a) ? "  changed since the last stop" : "");
+                char tile[160] = "";
+                if (tileByte) {
+                    std::snprintf(tile, sizeof tile, "\ntile $%02X byte %d: row %d, pixels %d and %d (high nibble is the left)%s",
+                                  tileLink_.tile(), inTile, inTile / 4, (inTile % 4) * 2, (inTile % 4) * 2 + 1,
+                                  a == tileLink_.pixelByte() ? "\nholds the kept pixel of the Tile inspector" : "");
+                }
+                ImGui::SetTooltip("$%04X = %02X (%u)%s%s", a, machine_.peek(a), machine_.peek(a),
+                                  marks_.changed(a) ? "  changed since the last stop" : "", tile);
             }
         }
     }
@@ -1429,6 +1527,239 @@ void App::drawBuildWindow() {
         }
         ImGui::EndChild();
     }
+    ImGui::End();
+}
+
+// Shows which tile the console draws under the pointer (or under the pixel last clicked): its artwork
+// in the palette the game has now, where it comes from, and the whole palette with the colours the
+// tile uses marked. Every tile and sprite shares the one 16-colour palette; there are no palettes per tile.
+void App::drawTileInspectorWindow() {
+    constexpr float kCell = 14;        // size of one pixel of the tile artwork
+    constexpr float kSwatchW = 24, kSwatchH = 18;
+    constexpr int kListed = 3;         // rows of "also here"; the panel keeps its height whatever is under the pointer
+
+    const auto toColour = [](uint32_t argb) { return IM_COL32((argb >> 16) & 255, (argb >> 8) & 255, argb & 255, 255); };
+    const ImGuiIO& io = ImGui::GetIO();
+
+    // Which pixel of the picture: the one under the pointer, else the one kept by a click.
+    SDL_FRect pic;
+    float scale = 0;
+    const bool havePicture = pictureRect(pic, scale);
+    bool hovering = false;
+    int sx = 0, sy = 0;
+    if (havePicture && !io.WantCaptureMouse && io.MousePos.x >= pic.x && io.MousePos.y >= pic.y &&
+        io.MousePos.x < pic.x + pic.w && io.MousePos.y < pic.y + pic.h) {
+        sx = std::clamp(int((io.MousePos.x - pic.x) / scale), 0, cobble::kScreenWidth - 1);
+        sy = std::clamp(int((io.MousePos.y - pic.y) / scale), 0, cobble::kScreenHeight - 1);
+        hovering = true;
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            tilePinned_ = true;
+            tilePinX_ = sx;
+            tilePinY_ = sy;
+        } else if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+            tilePinned_ = false;
+        }
+    }
+    if (!hovering && tilePinned_) {
+        sx = tilePinX_;
+        sy = tilePinY_;
+    }
+    const bool selected = havePicture && (hovering || tilePinned_);
+    const bool pinnedShown = selected && !hovering;
+
+    const TileInspection t = selected ? inspectPixel(machine_, sx, sy) : TileInspection{};
+    const TileInspection::Hit* hit = selected && t.shown >= 0 ? &t.hits[size_t(t.shown)] : nullptr;
+    const auto palette = paletteEntries(machine_);
+
+    // The Memory panel follows the kept pixel, not the one the pointer happens to be over.
+    if (tileLink_.active()) {
+        TileInspection kept;
+        followKeptPixel(keptPixelHit(kept));
+    }
+
+    // Outline the tile in the picture itself.
+    if (hit) {
+        ImDrawList* bg = ImGui::GetBackgroundDrawList();
+        bg->PushClipRect(ImVec2(pic.x, pic.y), ImVec2(pic.x + pic.w, pic.y + pic.h), true);
+        const ImU32 colour = pinnedShown ? IM_COL32(90, 220, 255, 255) : IM_COL32(255, 220, 60, 255);
+        const ImVec2 a(pic.x + float(hit->left) * scale, pic.y + float(hit->top) * scale);
+        const ImVec2 b(a.x + 8 * scale, a.y + 8 * scale);
+        bg->AddRect(a, b, IM_COL32(0, 0, 0, 255), 0.0f, 0, 4.0f);  // dark under the colour, so it shows on any art
+        bg->AddRect(a, b, colour, 0.0f, 0, 2.0f);
+        bg->AddRect(ImVec2(pic.x + float(sx) * scale, pic.y + float(sy) * scale),
+                    ImVec2(pic.x + float(sx + 1) * scale, pic.y + float(sy + 1) * scale), IM_COL32(255, 255, 255, 255));
+        bg->PopClipRect();
+    }
+
+    const float textW = ImGui::CalcTextSize("map $E3FF: column 31, row 31").x;  // the widest line beside the artwork
+    const float totalW = std::max(8 * kCell + 12 + textW, 8 * (kSwatchW + 4));
+
+    // As wide as its widest content, always, so the panel does not change size with what is under the pointer.
+    ImGui::SetNextWindowSizeConstraints(ImVec2(panelTextWidth(totalW) + 2 * ImGui::GetStyle().WindowPadding.x, 0),
+                                        ImVec2(FLT_MAX, FLT_MAX));
+    dockPanel(kPanelTiles);
+    const bool visible = ImGui::Begin("Tile inspector", &showTiles_, ImGuiWindowFlags_AlwaysAutoResize);
+    keepPanelClear(kPanelTiles);
+    if (!visible) {
+        ImGui::End();
+        return;
+    }
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + panelTextWidth(totalW));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    bool hideSprites = machine_.spritesHidden();
+    if (ImGui::Checkbox("Hide sprites in the picture", &hideSprites)) setSpritesHidden(hideSprites);
+    if (!selected) {
+        ImGui::TextDisabled(machine_.hasCartridge() ? "Point at the picture to see its tile."
+                                                    : "No cartridge.");
+        ImGui::TextDisabled("Click to keep a pixel selected (then click its\ntile RAM address to see the bytes), right click to let go.");
+    } else {
+        ImGui::Text("Pixel %d, %d%s", sx, sy, pinnedShown ? "  (kept)" : "");
+        if (pinnedShown) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Release")) tilePinned_ = false;
+        }
+    }
+
+    // The artwork, as it looks on screen (flips applied), beside what it is.
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    uint16_t used = 0;
+    if (hit) {
+        const auto art = tilePixels(machine_, hit->tile);
+        used = coloursUsed(art);
+        const bool sprite = hit->layer == TileInspection::Layer::Sprite;
+        for (int py = 0; py < 8; ++py) {
+            for (int px = 0; px < 8; ++px) {
+                const int ax = hit->flipX ? 7 - px : px, ay = hit->flipY ? 7 - py : py;
+                const uint8_t c = art[size_t(ay * 8 + ax)];
+                const ImVec2 a(origin.x + float(px) * kCell, origin.y + float(py) * kCell);
+                const ImVec2 b(a.x + kCell, a.y + kCell);
+                if (sprite && c == 0) {  // transparent: a checkerboard instead of a colour
+                    dl->AddRectFilled(a, b, ((px + py) & 1) ? IM_COL32(70, 70, 76, 255) : IM_COL32(100, 100, 108, 255));
+                } else {
+                    dl->AddRectFilled(a, b, toColour(cobble::paletteToArgb(palette[c])));
+                }
+            }
+        }
+        // The pixel is found by where it is stored; on screen a flipped sprite is read from the other side.
+        const int shownX = hit->flipX ? 7 - hit->px : hit->px, shownY = hit->flipY ? 7 - hit->py : hit->py;
+        const ImVec2 p(origin.x + float(shownX) * kCell, origin.y + float(shownY) * kCell);
+        dl->AddRect(p, ImVec2(p.x + kCell, p.y + kCell), IM_COL32(0, 0, 0, 255), 0.0f, 0, 3.0f);
+        dl->AddRect(p, ImVec2(p.x + kCell, p.y + kCell), IM_COL32(255, 255, 255, 255), 0.0f, 0, 1.0f);
+    } else {
+        dl->AddRectFilled(origin, ImVec2(origin.x + 8 * kCell, origin.y + 8 * kCell), IM_COL32(40, 40, 46, 255));
+    }
+    dl->AddRect(origin, ImVec2(origin.x + 8 * kCell, origin.y + 8 * kCell), IM_COL32(150, 150, 160, 255));
+    ImGui::Dummy(ImVec2(8 * kCell, 8 * kCell));
+    ImGui::SameLine(0, 12);
+    ImGui::BeginGroup();
+    // The tile's address in tile RAM: once a pixel is kept, a click shows its 32 bytes in the Memory panel.
+    const auto tileAddress = [&](const TileInspection::Hit& h) {
+        char label[40];
+        std::snprintf(label, sizeof label, "tile RAM $%04X", h.tileAddr);
+        if (!pinnedShown) {
+            ImGui::TextDisabled("%s", label);
+            return;
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, kLabelColour);
+        ImGui::TextUnformatted(label);
+        ImGui::PopStyleColor();
+        const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(lo.x, hi.y), hi, IM_COL32(150, 240, 150, 255));
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            ImGui::SetTooltip("Show these 32 bytes in the Memory panel.\nThe pixel stays kept.");
+        }
+        if (ImGui::IsItemClicked()) showTileBytes(h);
+    };
+    if (hit) {
+        if (hit->layer == TileInspection::Layer::Sprite) {
+            ImGui::Text("Sprite %d", hit->sprite);
+            ImGui::Text("Tile $%02X", hit->tile);
+            tileAddress(*hit);
+            std::string flags;
+            if (hit->flipX) flags += "flip X";
+            if (hit->flipY) flags += std::string(flags.empty() ? "" : ", ") + "flip Y";
+            if (hit->behind) flags += std::string(flags.empty() ? "" : ", ") + "behind";
+            ImGui::TextDisabled("%s", flags.empty() ? "no flips" : flags.c_str());
+        } else {
+            ImGui::TextUnformatted("Background");
+            ImGui::Text("Tile $%02X", hit->tile);
+            tileAddress(*hit);
+            ImGui::TextDisabled("map $%04X: column %d, row %d", hit->mapAddr, hit->column, hit->row);
+        }
+        const uint16_t rgb = palette[t.colour];
+        ImGui::Text("Pixel (%d, %d) of the tile", hit->px, hit->py);
+        ImGui::Text("Colour %d  $%03X", t.colour, rgb);
+    } else if (selected) {
+        ImGui::TextUnformatted("Nothing drawn here");
+        ImGui::TextDisabled("The background is off, so this is colour 0.");
+        ImGui::Text("Colour 0  $%03X", palette[0]);
+    }
+    ImGui::EndGroup();
+
+    // The palette: the colours the tile uses have a white frame, the pixel's own colour a thick one.
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Palette");
+    ImGui::SameLine();
+    ImGui::TextDisabled(hit ? "(white frame: used by this tile)" : "(shared by every tile)");
+    const ImVec2 pal0 = ImGui::GetCursorScreenPos();
+    for (int i = 0; i < 16; ++i) {
+        const ImVec2 a(pal0.x + float(i % 8) * (kSwatchW + 4), pal0.y + float(i / 8) * (kSwatchH + 4));
+        const ImVec2 b(a.x + kSwatchW, a.y + kSwatchH);
+        const uint32_t argb = cobble::paletteToArgb(palette[size_t(i)]);
+        dl->AddRectFilled(a, b, toColour(argb));
+        const bool bright = ((argb >> 16 & 255) * 299 + (argb >> 8 & 255) * 587 + (argb & 255) * 114) / 1000 > 128;
+        char label[4];
+        std::snprintf(label, sizeof label, "%X", i);
+        const ImVec2 sz = ImGui::CalcTextSize(label);
+        dl->AddText(ImVec2(a.x + (kSwatchW - sz.x) * 0.5f, a.y + (kSwatchH - sz.y) * 0.5f),
+                    bright ? IM_COL32(0, 0, 0, 255) : IM_COL32(255, 255, 255, 255), label);
+        if (hit && (used >> i & 1)) dl->AddRect(a, b, IM_COL32(255, 255, 255, 255), 0.0f, 0, 1.0f);
+        if (hit && i == t.colour) {
+            dl->AddRect(ImVec2(a.x - 2, a.y - 2), ImVec2(b.x + 2, b.y + 2), IM_COL32(255, 220, 60, 255), 0.0f, 0, 2.0f);
+        }
+    }
+    ImGui::Dummy(ImVec2(8 * (kSwatchW + 4), 2 * (kSwatchH + 4)));
+    if (ImGui::IsItemHovered()) {
+        const ImVec2 m = ImGui::GetMousePos();
+        const int col = int((m.x - pal0.x) / (kSwatchW + 4)), row = int((m.y - pal0.y) / (kSwatchH + 4));
+        const int i = row * 8 + col;
+        if (col >= 0 && col < 8 && row >= 0 && row < 2 && i < 16) {
+            const uint16_t rgb = palette[size_t(i)];
+            ImGui::SetTooltip("Colour %d  $%03X\nred %d  green %d  blue %d  (of 15)\nat $%04X", i, rgb, rgb >> 8 & 15, rgb >> 4 & 15,
+                              rgb & 15, unsigned(cobble::mem::kPalette + 2 * i));
+        }
+    }
+
+    // What else is at the pixel, and why it is not the one on screen.
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Also here");
+    int rows = 0, others = 0;
+    if (selected) {
+        for (int i = 0; i < int(t.hits.size()); ++i) {
+            if (i == t.shown) continue;
+            ++others;
+            if (rows >= kListed) continue;
+            const TileInspection::Hit& h = t.hits[size_t(i)];
+            if (h.layer == TileInspection::Layer::Sprite) {
+                ImGui::TextDisabled("Sprite %d, tile $%02X: %s", h.sprite, h.tile, describeHidden(h.hidden));
+            } else {
+                ImGui::TextDisabled("Background, tile $%02X: %s", h.tile, describeHidden(h.hidden));
+            }
+            ++rows;
+        }
+    }
+    if (others > rows) {
+        ImGui::TextDisabled("and %d more", others - rows);
+        ++rows;
+    }
+    if (rows == 0 && selected) {
+        ImGui::TextDisabled("nothing");
+        ++rows;
+    }
+    for (; rows < kListed; ++rows) ImGui::TextUnformatted(" ");
+    ImGui::PopTextWrapPos();
     ImGui::End();
 }
 

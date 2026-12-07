@@ -121,6 +121,10 @@ void Machine::startLine() {
     }
 }
 
+void Machine::redrawFrame() {
+    for (int y = 0; y < kVisibleLines; ++y) renderLine(y);
+}
+
 void Machine::renderLine(int y) {
     const uint8_t* tiles = &video_[0];
     const uint8_t* map = &video_[mem::kMap - mem::kTiles];
@@ -143,7 +147,7 @@ void Machine::renderLine(int y) {
     }
 
     std::array<uint8_t, kScreenWidth> out = bg;
-    if (vctrl_ & 2) {
+    if ((vctrl_ & 2) && !spritesHidden_) {
         // Highest number first, so lower-numbered sprites end up on top.
         for (int i = 63; i >= 0; --i) {
             const uint8_t* s = sprites + 4 * i;

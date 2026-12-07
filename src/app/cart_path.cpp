@@ -22,3 +22,10 @@ std::string relativeToFolderOf(const std::string& file, const std::string& sourc
     if (rel.empty() || rel == "." || *rel.begin() == "..") return file;
     return rel.string();
 }
+
+bool sameCartridgeFile(const std::string& a, const std::string& b) {
+    if (a.empty() || b.empty()) return false;
+    if (a == b) return true;
+    std::error_code ec;
+    return std::filesystem::equivalent(a, b, ec) && !ec;
+}

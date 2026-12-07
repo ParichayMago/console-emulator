@@ -15,6 +15,7 @@
 #include "machine.h"
 #include "memory_view.h"
 #include "panel_layout.h"
+#include "tile_inspector.h"
 
 struct AppOptions {
     std::string cartPath;
@@ -62,7 +63,7 @@ private:
     void reset();
     void setWindowScale(int scale);
 
-    enum Panel { kPanelCpu, kPanelConsole, kPanelCartridge, kPanelBuild, kPanelMemory, kPanelAbout, kPanelCount };
+    enum Panel { kPanelCpu, kPanelConsole, kPanelCartridge, kPanelBuild, kPanelTiles, kPanelMemory, kPanelAbout, kPanelCount };
     bool* panelFlag(Panel panel);
     void keepPanelClear(Panel panel);
     void layoutPanelColumn();
@@ -79,7 +80,10 @@ private:
     void drawMemoryWindow();
     void drawVariables(const SymbolTable* symbols, float width);
     void drawHexView();
-    void sendHexView(const MemoryTarget& target);
+    void sendHexView(const MemoryTarget& target, bool keepHighlight = false);
+    void showTileBytes(const TileInspection::Hit& hit);
+    void followKeptPixel(const TileInspection::Hit* kept);
+    const TileInspection::Hit* keptPixelHit(TileInspection& storage) const;
     void noteStop();
     float memoryPanelHeight() const;
     float memoryMinWidth() const;
@@ -87,6 +91,9 @@ private:
     void drawCartridgeWindow();
     void drawBuildWindow();
     void drawAboutWindow();
+    void drawTileInspectorWindow();
+    void setSpritesHidden(bool hidden);
+    bool pictureRect(SDL_FRect& rect, float& scale) const;
     void drawScreen();
     bool saveWindowBmp(const std::string& path);
 
@@ -119,6 +126,9 @@ private:
     bool showCartridge_ = false;
     bool showBuild_ = false;
     bool showMemory_ = false;
+    bool showTiles_ = false;
+    bool tilePinned_ = false;  // a pixel of the picture was clicked in the Tile inspector and stays selected
+    int tilePinX_ = 0, tilePinY_ = 0;
     bool showAbout_ = false;
     struct PanelState {
         bool wasOpen = false;
@@ -147,6 +157,7 @@ private:
     MemoryMarks marks_;         // the bytes that changed between the last two stops
     MemoryTarget hexTarget_;    // where the Memory panel's hex view starts
     bool hexTargetSet_ = false;
+    TileLink tileLink_;         // the tile of the kept pixel, marked in the hex view and followed while linked
     char hexInput_[64] = "";
     std::string hexError_;
     std::string watchLine_[2];  // the last write that stopped the game: what changed, and what wrote it

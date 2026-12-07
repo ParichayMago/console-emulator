@@ -64,6 +64,35 @@ TEST_CASE("only .asm files are built") {
     CHECK_FALSE(isAssemblySource("asm"));
 }
 
+TEST_CASE("one cartridge file is recognised however its path is written") {
+    TempDir t;
+    t.write("orchard.cob", "a", 1);
+    t.write("other.cob", "a", 2);
+    fs::create_directories(t.dir / "sub");
+    const std::string abs = t.path("orchard.cob");
+    CHECK(sameCartridgeFile(abs, abs));
+    CHECK(sameCartridgeFile(abs, t.path("sub/../orchard.cob")));
+    CHECK(sameCartridgeFile(abs, t.path("./orchard.cob")));
+    {
+        // The same file by a relative path, as typed on a command line.
+        const fs::path before = fs::current_path();
+        fs::current_path(t.dir);
+        CHECK(sameCartridgeFile("orchard.cob", abs));
+        CHECK(sameCartridgeFile(abs, "sub/../orchard.cob"));
+        CHECK_FALSE(sameCartridgeFile("other.cob", abs));
+        fs::current_path(before);
+    }
+    std::error_code ec;
+    fs::create_symlink(t.dir / "orchard.cob", t.dir / "link.cob", ec);
+    if (!ec) CHECK(sameCartridgeFile(abs, t.path("link.cob")));
+    CHECK_FALSE(sameCartridgeFile(abs, t.path("other.cob")));
+    CHECK_FALSE(sameCartridgeFile(abs, ""));
+    CHECK_FALSE(sameCartridgeFile("", ""));
+    CHECK_FALSE(sameCartridgeFile(abs, t.path("missing.cob")));
+    // A file that is gone is still the same game when the path is spelled the same.
+    CHECK(sameCartridgeFile(t.path("missing.cob"), t.path("missing.cob")));
+}
+
 TEST_CASE("errors in included files are shown relative to the source") {
     CHECK(relativeToFolderOf("/p/g/game.asm", "/p/g/game.asm") == "game.asm");
     CHECK(relativeToFolderOf("/p/g/sub/./player.inc", "/p/g/game.asm") == "sub/player.inc");

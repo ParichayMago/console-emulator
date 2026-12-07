@@ -118,6 +118,16 @@ public:
     void setPad(uint8_t buttons) { pad_ = buttons; }
     uint8_t pad() const { return pad_; }
 
+    // A debugging aid for the picture only: with sprites hidden the picture is composed without them,
+    // whatever VCTRL says. Nothing the game can see changes (no memory, register or timing). The
+    // setting survives reset() and cartridge changes; the front end decides when to clear it. It
+    // applies to lines drawn from now on; call redrawFrame() to apply it to the picture at once.
+    void setSpritesHidden(bool hidden) { spritesHidden_ = hidden; }
+    bool spritesHidden() const { return spritesHidden_; }
+    // Draws every visible line again from the video memory and registers as they are now. For a
+    // paused console, whose picture would otherwise not change until the next frame.
+    void redrawFrame();
+
     // The last composed picture, one 0xAARRGGBB value per pixel, row by row.
     const std::array<uint32_t, kScreenWidth * kScreenHeight>& frame() const { return frame_; }
 
@@ -154,6 +164,7 @@ private:
     uint16_t rand_ = 0xACE1;
     uint16_t dmaSrc_ = 0, dmaDst_ = 0, dmaLen_ = 0;
     bool dmaActive_ = false;
+    bool spritesHidden_ = false;
     int dmaStall_ = 0;
     std::string debugOut_;
     std::vector<uint16_t> breakpoints_;

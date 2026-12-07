@@ -104,9 +104,9 @@ Open panels stack in a column to the right of the picture, and the window grows 
 that the whole picture and the whole column show at once, as far as the screen allows. Drag a panel by
 its title bar to take it out of the column; closing and opening it again puts it back.
 
-A game controller works too. **View** has window sizes (1× to 6×) and three panels: **CPU**
+A game controller works too. **View** has window sizes (1× to 6×) and these panels: **CPU**
 (registers, flags, video line, disassembly at PC, step buttons), **Debug output** (text the game
-writes to the `DEBUG` register) and **Cartridge info**. When the game was opened from its `.asm` file, the CPU panel's disassembly uses the names from the
+writes to the `DEBUG` register) and **Cartridge info** (and Memory and Tile inspector, below). When the game was opened from its `.asm` file, the CPU panel's disassembly uses the names from the
 source: `CALL move_basket`, `ST [misses], r0`, `LD r0, [PAD]`, `ST [SPRITES+5], r1` for the operands
 that are addresses, and each label (`update:`, `update@waiting:` for a local `@waiting`) on a line of
 its own where its code starts. The names come from the build that is running, so they stay right
@@ -124,7 +124,9 @@ typed or set by clicking a line that a label points at, stays on that label when
 and it rebuilds, even if the code moved; if the label is gone from the new build the breakpoint stays
 in the list, marked "not in this build", and works again when the label comes back. One set on any
 other line, or by address, stays at that address. Names need a game opened from its `.asm`. Opening a
-different game clears the list. A routine that runs every frame, like Orchard's `spawn_apple`, stops
+different game clears the list, the write watches and the Memory panel's address; opening the same
+file again (Ctrl+R, a reload, a rebuild, Open recent, or the same path written another way, such as
+relative and absolute) keeps them. A routine that runs every frame, like Orchard's `spawn_apple`, stops
 every frame; stop on a label inside it (`spawn_apple@free` is where the apple is made) to catch the
 event.
 
@@ -154,6 +156,51 @@ compared with the values at the stop before, so after a watch stops the game you
 that stretch of running changed, and a single Step shows just what that instruction wrote. While the
 game runs nothing is marked. Names and variables need a game opened from its `.asm`; addresses work
 for any game.
+
+**Tile inspector** (View > Tile inspector) shows which tile the console draws at a point of the
+picture. Move the pointer over the picture: the tile is outlined in yellow, and the panel shows its
+artwork as it appears on screen (a flipped sprite is shown flipped; a sprite's transparent colour 0 is
+a checkerboard) with the pixel under the pointer framed, whether it is a background tile (its tile
+number, map entry and column and row) or a sprite (its number, tile and flips), the pixel's colour
+number and `$RGB` value, and the whole palette with the colours the tile uses framed in white. The
+console has one palette shared by every tile and sprite, so "its palette" means which of those 16
+entries the tile uses, as the game has set them now. "Also here" lists what else is at that pixel and
+why it isn't the one you see: a sprite that is transparent there, behind the background or under a
+sprite with a lower number, or the background under a sprite. Click to keep a pixel selected while
+you read (the outline turns blue); right click, or **Release**, lets go. A kept pixel is a place on the
+screen, not a tile, so pause the game (F5) to study something that moves. The panel shows the game's
+video memory as it is now, so a game that changes the palette or tiles in the middle of a frame can
+show different artwork from what a line of the picture was drawn with.
+
+Once a pixel is kept, its **tile RAM address** in the panel is a link: click it and the Memory panel
+opens (if it was closed) with its hex view on that tile's 32 bytes, which are tinted. The byte that
+holds the kept pixel has a white frame (a byte holds two pixels, the left one in the high nibble), and
+hovering any of the 32 bytes says which row and pixels it is. The pixel stays kept, so you can compare
+the bytes with the artwork; the "Pixel (x, y) of the tile" line counts from where the tile is stored in
+tile RAM, which for a flipped sprite is the other side of what you see.
+
+The Memory panel then follows the kept pixel, so the tint never describes a tile the inspector no
+longer shows. A line at the top of the hex view says `Following the kept pixel (x, y): tile $NN`.
+Keep a pixel in another tile and the hex view moves to that tile; another pixel of the same tile only
+moves the white frame (so a view you have paged stays where you put it); the pointer hovering over the
+picture does not steer it, only the kept pixel does. It stops following, and the tint goes, when you
+type an address and confirm it with Enter, click a variable, press
+**Unlink**, release the pixel, keep a pixel where nothing is drawn, close the Tile inspector, or open
+a different game. The bytes stay where they are; only the tint and the following end. Paging with
+`<` `>` or the wheel does not unlink.
+
+While you type in the address box the following is paused and the tint is hidden (so the view does not jump under you). If you
+give up with **Escape**, the box is cleared and the hex view goes back to the tile of the kept pixel,
+linked again. If you confirm an address with Enter, that address is yours and stays independent of
+the inspector (as does a variable you click); Escape afterwards does nothing to it.
+
+**View > Hide sprites in the picture** (also a tick box in the Tile inspector) draws the picture without
+the sprites, so you can point at the background tile under an apple or the basket; the inspector
+then lists no sprites either. It changes only how the picture is drawn: VCTRL, the sprite table, tile
+RAM and the rest of the game's memory are untouched, so the game plays on exactly as before. It stays on
+when you reset (Ctrl+R) or the game reloads or rebuilds, and goes off when you open a different
+cartridge or source file, which is shown with its full picture. The status bar says "Sprites hidden"
+while it is on. A paused picture is redrawn at once; **F12** saves the picture as shown.
 
 Command-line options (`cobble --help`):
 
