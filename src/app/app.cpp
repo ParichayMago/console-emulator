@@ -10,6 +10,7 @@
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_sdlrenderer2.h"
 #include "isa.h"
+#include "screenshot.h"
 
 namespace {
 
@@ -25,6 +26,7 @@ const char* kControlsHelp =
     "A game controller also works.\n"
     "\n"
     "Ctrl+O: open cartridge    Ctrl+R: reset\n"
+    "F12: save the screen as a PNG next to the cartridge\n"
     "The open cartridge reloads by itself when its file changes.\n"
     "F5: pause / continue\n"
     "F6: step one frame    F7: step one instruction (while paused)\n"
@@ -201,6 +203,8 @@ void App::handleShortcut(const SDL_Keysym& key) {
         paused_ = !paused_;
     } else if (key.sym == SDLK_F6 && paused_ && machine_.hasCartridge()) {
         runOneFrame();
+    } else if (key.sym == SDLK_F12) {
+        saveScreenshot();
     } else if (key.sym == SDLK_F7 && paused_ && machine_.hasCartridge()) {
         machine_.setPad(readPad());
         machine_.stepInstruction();
@@ -321,6 +325,27 @@ void App::reloadChangedCartridge() {
     }
 }
 
+void App::saveScreenshot() {
+    if (!machine_.hasCartridge()) {
+        message_ = "No cartridge, so no picture to save";
+        messageDetail_.clear();
+        messageIsError_ = true;
+        return;
+    }
+    const std::string path = nextScreenshotPath(cartPath_, std::time(nullptr));
+    std::string error;
+    if (writePng(path, machine_.frame().data(), cobble::kScreenWidth, cobble::kScreenHeight, error)) {
+        message_ = "Saved " + std::filesystem::path(path).filename().string();
+        messageDetail_ = "Screenshot saved as " + path;
+        messageIsError_ = false;
+    } else {
+        message_ = "Could not save screenshot: " + error;
+        messageDetail_ = "Could not write " + path + ":\n" + error;
+        messageIsError_ = true;
+    }
+    std::fprintf(stderr, "cobble: %s\n", messageDetail_.c_str());
+}
+
 void App::reset() {
     if (!machine_.hasCartridge()) return;
     machine_.reset();
@@ -367,6 +392,7 @@ void App::drawMenuBar() {
                                             : std::filesystem::path(cartPath_).parent_path().string());
         }
         if (ImGui::MenuItem("Reload", nullptr, false, !cartPath_.empty())) loadCartridge(cartPath_);
+        if (ImGui::MenuItem("Save screenshot", "F12", false, cart)) saveScreenshot();
         if (ImGui::MenuItem("Eject", nullptr, false, cart)) {
             machine_.ejectCartridge();
             watcher_.stop();

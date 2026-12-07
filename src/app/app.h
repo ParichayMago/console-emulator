@@ -39,6 +39,7 @@ private:
     void collectDebugOutput();
     bool loadCartridge(const std::string& path, std::string* errorOut = nullptr);
     void reloadChangedCartridge();
+    void saveScreenshot();
     void reset();
     void setWindowScale(int scale);
 

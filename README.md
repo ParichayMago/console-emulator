@@ -47,6 +47,11 @@ build/bin/cobble build/carts/testpic.cob
 Or start `build/bin/cobble` on its own and open a cartridge with **File > Open** (Ctrl+O), or drop a
 `.cob` file on the window.
 
+**F12** (or **File > Save screenshot**) saves the console's screen as a 192×128 PNG in the same
+folder as the cartridge, named after it and the time, e.g. `testpic-2026-12-07-130627.png`; the
+status bar shows the name. To get a bigger picture for sharing, scale it up with nearest-neighbour
+in an image editor so the pixels stay sharp.
+
 The emulator watches the open cartridge file. When you rebuild it, the new version is loaded and
 started from reset by itself, and the status bar says `Reloaded <file> at <time>`. If the new file
 can't be loaded (for example, the build failed half-way), the previous version keeps running, the
@@ -59,6 +64,7 @@ status bar says why (hover over it for details), and the next good build is pick
 | Right Shift / Enter    | Select / Start                         |
 | Ctrl+O                 | Open a cartridge                       |
 | Ctrl+R                 | Reset                                  |
+| F12                    | Save the screen as a PNG               |
 | F5                     | Pause / continue                       |
 | F6 / F7                | Step one frame / one instruction (while paused) |
 | Ctrl+Q                 | Quit                                   |
@@ -103,3 +109,4 @@ cartridge to the build, put it in `carts/<name>/<name>.asm` and add
 | `tests`      | doctest unit tests for all of the above, including the test cartridge  |
 | `carts`      | Cartridge sources                                                      |
 | `docs`       | The specification and the assembler manual                             |
+| `third_party/stb` | stb_image_write (PNG screenshots) and stb_image (tests), unmodified |
