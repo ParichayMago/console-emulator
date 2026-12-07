@@ -9,9 +9,12 @@
 #include <unistd.h>
 
 #include "assembler.h"
+#include "breakpoints.h"
 #include "cart_path.h"
 #include "file_watcher.h"
 #include "live_source.h"
+#include "machine.h"
+#include "memory_view.h"
 
 namespace fs = std::filesystem;
 
@@ -256,4 +259,88 @@ TEST_CASE("a set of files reports a change in any of them, and a removal") {
     fs::remove(t.dir / "a");
     CHECK(poll(1));
     CHECK_FALSE(poll(1));
+}
+
+// What the debugger holds while a game is stopped at a breakpoint, when the source is saved with a
+// variable renamed: the app installs the new build into the machine (a reset), then resolves the
+// breakpoint list and the Memory panel's hex target against the new names. Staying paused is the app's
+// doing and is not covered here.
+TEST_CASE("renaming a variable while stopped at a breakpoint: the rebuild works, the name is gone") {
+    TempDir t;
+    for (const char* file : {"orchard.asm", "font.inc"}) {
+        std::ifstream in(std::string(COBBLE_SOURCE_DIR "/carts/orchard/") + file, std::ios::binary);
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        REQUIRE_FALSE(text.empty());
+        t.write(file, text, 1);
+    }
+
+    LiveSource source;
+    REQUIRE(source.open(t.path("orchard.asm")));
+    cobble::Machine machine;
+    machine.insertCartridge(source.cartridge());
+
+    Breakpoints breakpoints;
+    std::string error;
+    REQUIRE(breakpoints.add("spawn_apple@free", &source.symbols(), error));
+    MemoryTarget target;
+    REQUIRE(parseMemoryTarget("score_digits+1", &source.symbols(), target, error));
+    const uint16_t oldAddress = target.addr;
+
+    // Play until the first apple is about to be made.
+    machine.setBreakpoints(breakpoints.activeAddresses());
+    machine.setPad(cobble::kPadStart);
+    bool stopped = false;
+    for (int i = 0; i < 600 && !stopped; ++i) {
+        stopped = !machine.runFrame();
+        if (i == 3) machine.setPad(0);
+    }
+    REQUIRE(stopped);
+    CHECK(machine.cpu.pc == source.symbols().addressOf("spawn_apple@free").value());
+    MemoryMarks marks;
+    marks.reset(machine);
+
+    // Save the source with score_digits renamed.
+    std::string edited;
+    {
+        std::ifstream in(t.path("orchard.asm"), std::ios::binary);
+        edited.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    for (size_t at = edited.find("score_digits"); at != std::string::npos; at = edited.find("score_digits", at)) {
+        edited.replace(at, 12, "score_dgts");
+    }
+    t.write("orchard.asm", edited, 2);
+    double now = 0;
+    REQUIRE(pollFor(source, now, 1));
+    REQUIRE(source.lastBuildSucceeded());
+
+    // What the app does with the new build.
+    machine.insertCartridge(source.cartridge());
+    marks.reset(machine);
+    breakpoints.resolve(&source.symbols());
+    CHECK_FALSE(resolveMemoryTarget(target, &source.symbols()));
+
+    CHECK_FALSE(target.resolved);
+    CHECK(target.addr == oldAddress);
+    CHECK(describeMemoryTarget(target) == "score_digits+1");
+    CHECK_FALSE(source.symbols().addressOf("score_digits").has_value());
+    CHECK(source.symbols().addressOf("score_dgts").has_value());
+
+    // The breakpoint is still there, on the same label, and the fresh machine runs back up to it.
+    REQUIRE(breakpoints.all().size() == 1);
+    CHECK(breakpoints.all()[0].resolved);
+    CHECK(breakpoints.all()[0].addr == source.symbols().addressOf("spawn_apple@free").value());
+    CHECK(machine.cpu.pc == 0x0004);
+    CHECK(marks.count() == 0);
+
+    // The old name is found again once the source has it back.
+    std::string restored = edited;
+    for (size_t at = restored.find("score_dgts"); at != std::string::npos; at = restored.find("score_dgts", at)) {
+        restored.replace(at, 10, "score_digits");
+    }
+    t.write("orchard.asm", restored, 3);
+    REQUIRE(pollFor(source, now, 1));
+    REQUIRE(source.lastBuildSucceeded());
+    CHECK(resolveMemoryTarget(target, &source.symbols()));
+    CHECK(target.resolved);
+    CHECK(target.addr == oldAddress);
 }
