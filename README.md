@@ -6,7 +6,9 @@ cartridges. This repository holds its specification, a desktop emulator with a s
 assembler, and a test cartridge.
 
 * [docs/cobble.md](docs/cobble.md) — the hardware: processor and opcodes, memory map, video,
-  I/O registers, controller and the `.cob` cartridge format. The emulator follows this document.
+  I/O registers, controller and the `.cob` cartridge format. The emulator follows this document,
+  and the tests read its opcode tables and fail if an opcode, length or cycle count there differs
+  from what the emulator does. After editing it, run `ctest --test-dir build` (no rebuild needed).
 * [docs/assembler.md](docs/assembler.md) — how to write programs for `cobble-asm`.
 * [carts/testpic/testpic.asm](carts/testpic/testpic.asm) — the test cartridge: a little landscape
   with drifting clouds and a person you can walk left and right.

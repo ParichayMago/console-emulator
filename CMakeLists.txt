@@ -97,6 +97,7 @@ if(COBBLE_BUILD_TESTS)
       tests/test_cpu.cpp
       tests/test_file_watcher.cpp
       tests/test_machine.cpp
+      tests/test_spec_tables.cpp
       tests/test_testpic.cpp)
     target_link_libraries(cobble_tests PRIVATE cobble_asm cobble_app_support doctest::doctest cobble_warnings)
     target_compile_definitions(cobble_tests PRIVATE

@@ -148,7 +148,18 @@ rule faults (section 1.5), like a reserved opcode.
 ### 1.9 Opcode table
 
 `r`, `rd`, `rs` are 8-bit registers `r0`–`r7`; `wP`, `wD`, `wS` are pairs `w0`–`w3`. "Len" is the
-instruction length in bytes, "Cyc" the cost in cycles (branches: not taken / taken).
+instruction length in bytes and "Cyc" the cost in cycles. Where an instruction has two lengths or
+costs they are written `a / b`: branches not taken / taken, `LD` and `ST` without / with an offset.
+
+<!--
+These tables are checked by tests/test_spec_tables.cpp, which reads this file each time it runs and
+compares every row with the emulator. To keep them checkable:
+  - every table that lists opcodes has the columns Opcode, Syntax, Len and Cyc;
+  - Opcode is `$XX`, `$XX+r` (8 opcodes), `$XX+p` (4 opcodes) or a range `$XX`–`$YY`;
+  - Syntax starts with the mnemonic, or says *reserved* (and then Len and Cyc stay empty);
+  - Len and Cyc are a number, or `a / b` when the instruction has two (see above).
+Every opcode that is not listed must be reserved: the CPU has to fault on it.
+-->
 
 #### Control
 
@@ -174,27 +185,27 @@ In `CALL`, the pushed `PC` is the address of the instruction after the `CALL`.
 
 #### Branches
 
-All are 2 bytes (`opcode rel8`), 2 cycles when not taken and 3 when taken. The "after `CMP a, b`"
-column says what the condition means after comparing `a` with `b`.
+All are 2 bytes (`opcode rel8`) and take 2 cycles when not taken and 3 when taken (`BRA` is always
+taken). The "after `CMP a, b`" column says what the condition means after comparing `a` with `b`.
 
-| Opcode | Syntax     | Taken when             | After `CMP a, b`          |
-|--------|------------|------------------------|---------------------------|
-| `$10`  | `BRA rel`  | always                 |                           |
-| `$11`  | `BZ rel`   | `Z` = 1                | `a` = `b`                 |
-| `$12`  | `BNZ rel`  | `Z` = 0                | `a` ≠ `b`                 |
-| `$13`  | `BC rel`   | `C` = 1                | `a` < `b` (unsigned)      |
-| `$14`  | `BNC rel`  | `C` = 0                | `a` ≥ `b` (unsigned)      |
-| `$15`  | `BN rel`   | `N` = 1                |                           |
-| `$16`  | `BNN rel`  | `N` = 0                |                           |
-| `$17`  | `BV rel`   | `V` = 1                |                           |
-| `$18`  | `BNV rel`  | `V` = 0                |                           |
-| `$19`  | `BLT rel`  | `N` ≠ `V`              | `a` < `b` (signed)        |
-| `$1A`  | `BGE rel`  | `N` = `V`              | `a` ≥ `b` (signed)        |
-| `$1B`  | `BGT rel`  | `Z` = 0 and `N` = `V`  | `a` > `b` (signed)        |
-| `$1C`  | `BLE rel`  | `Z` = 1 or `N` ≠ `V`   | `a` ≤ `b` (signed)        |
-| `$1D`  | `BHI rel`  | `C` = 0 and `Z` = 0    | `a` > `b` (unsigned)      |
-| `$1E`  | `BLS rel`  | `C` = 1 or `Z` = 1     | `a` ≤ `b` (unsigned)      |
-| `$1F`  |            | *reserved*             |                           |
+| Opcode | Syntax     | Len | Cyc   | Taken when             | After `CMP a, b`          |
+|--------|------------|-----|-------|------------------------|---------------------------|
+| `$10`  | `BRA rel`  | 2   | 3     | always                 |                           |
+| `$11`  | `BZ rel`   | 2   | 2 / 3 | `Z` = 1                | `a` = `b`                 |
+| `$12`  | `BNZ rel`  | 2   | 2 / 3 | `Z` = 0                | `a` ≠ `b`                 |
+| `$13`  | `BC rel`   | 2   | 2 / 3 | `C` = 1                | `a` < `b` (unsigned)      |
+| `$14`  | `BNC rel`  | 2   | 2 / 3 | `C` = 0                | `a` ≥ `b` (unsigned)      |
+| `$15`  | `BN rel`   | 2   | 2 / 3 | `N` = 1                |                           |
+| `$16`  | `BNN rel`  | 2   | 2 / 3 | `N` = 0                |                           |
+| `$17`  | `BV rel`   | 2   | 2 / 3 | `V` = 1                |                           |
+| `$18`  | `BNV rel`  | 2   | 2 / 3 | `V` = 0                |                           |
+| `$19`  | `BLT rel`  | 2   | 2 / 3 | `N` ≠ `V`              | `a` < `b` (signed)        |
+| `$1A`  | `BGE rel`  | 2   | 2 / 3 | `N` = `V`              | `a` ≥ `b` (signed)        |
+| `$1B`  | `BGT rel`  | 2   | 2 / 3 | `Z` = 0 and `N` = `V`  | `a` > `b` (signed)        |
+| `$1C`  | `BLE rel`  | 2   | 2 / 3 | `Z` = 1 or `N` ≠ `V`   | `a` ≤ `b` (signed)        |
+| `$1D`  | `BHI rel`  | 2   | 2 / 3 | `C` = 0 and `Z` = 0    | `a` > `b` (unsigned)      |
+| `$1E`  | `BLS rel`  | 2   | 2 / 3 | `C` = 1 or `Z` = 1     | `a` ≤ `b` (unsigned)      |
+| `$1F`  |            |     |       | *reserved*             |                           |
 
 The assembler also accepts `BEQ` (= `BZ`), `BNE` (= `BNZ`), `BLO` (= `BC`) and `BHS` (= `BNC`).
 
@@ -210,7 +221,14 @@ The assembler also accepts `BEQ` (= `BZ`), `BNE` (= `BNZ`), `BLO` (= `BC`) and `
 | `$25`  | `regs` (rd, rs)    | `OR rd, rs`       | 2   | 2   | `rd` = `rd` \| `rs` |
 | `$26`  | `regs` (rd, rs)    | `XOR rd, rs`      | 2   | 2   | `rd` = `rd` ^ `rs` |
 | `$27`  | `regs` (rd, rs)    | `CMP rd, rs`      | 2   | 2   | Flags of `rd` − `rs`; `rd` unchanged |
-| `$28`–`$2F` | `regs` (rd, 0), `imm8` | `ADD`…`CMP rd, #imm8` | 3 | 3 | Same eight operations in the same order, with an immediate second operand |
+| `$28`  | `regs` (rd, 0), `imm8` | `ADD rd, #imm8`   | 3   | 3   | `rd` = `rd` + `imm8` |
+| `$29`  | `regs` (rd, 0), `imm8` | `ADC rd, #imm8`   | 3   | 3   | `rd` = `rd` + `imm8` + `C` |
+| `$2A`  | `regs` (rd, 0), `imm8` | `SUB rd, #imm8`   | 3   | 3   | `rd` = `rd` − `imm8` |
+| `$2B`  | `regs` (rd, 0), `imm8` | `SBC rd, #imm8`   | 3   | 3   | `rd` = `rd` − `imm8` − `C` |
+| `$2C`  | `regs` (rd, 0), `imm8` | `AND rd, #imm8`   | 3   | 3   | `rd` = `rd` & `imm8` |
+| `$2D`  | `regs` (rd, 0), `imm8` | `OR rd, #imm8`    | 3   | 3   | `rd` = `rd` \| `imm8` |
+| `$2E`  | `regs` (rd, 0), `imm8` | `XOR rd, #imm8`   | 3   | 3   | `rd` = `rd` ^ `imm8` |
+| `$2F`  | `regs` (rd, 0), `imm8` | `CMP rd, #imm8`   | 3   | 3   | Flags of `rd` − `imm8`; `rd` unchanged |
 | `$68+r` |                   | `INC r`           | 1   | 1   | `r` = `r` + 1 |
 | `$70+r` |                   | `DEC r`           | 1   | 1   | `r` = `r` − 1 |
 | `$88+r` |                   | `SHL r`           | 1   | 1   | Shift left; bit 0 = 0 |
@@ -221,8 +239,6 @@ The assembler also accepts `BEQ` (= `BZ`), `BNE` (= `BNZ`), `BLO` (= `BC`) and `
 | `$B0+r` |                   | `NOT r`           | 1   | 1   | `r` = ~`r` |
 | `$B8+r` |                   | `NEG r`           | 1   | 1   | `r` = 0 − `r` |
 | `$C0+r` |                   | `SWAP r`          | 1   | 1   | Exchange the high and low nibbles of `r` |
-
-So `$28` is `ADD rd, #imm8`, `$29` `ADC`, … `$2F` `CMP rd, #imm8`.
 
 #### Data movement
 
@@ -247,8 +263,9 @@ So `$28` is `ADD rd, #imm8`, `$29` `ADC`, … `$2F` `CMP rd, #imm8`.
 | `$60+r` | `a16`             | `ST [a16], r`       | 3   | 4   | memory[`a16`] = `r` |
 | `$78+r` |                   | `PUSH r`            | 1   | 2   | Push `r` |
 | `$80+r` |                   | `POP r`             | 1   | 2   | Pop into `r` |
+| `$C8`–`$FF` |              | *reserved*          |     |     | |
 
-Opcodes `$C8`–`$FF` are reserved.
+Opcodes not listed above (`$C8`–`$FF`) are reserved.
 
 #### Opcode map at a glance
 
