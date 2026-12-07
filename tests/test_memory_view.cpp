@@ -150,8 +150,36 @@ TEST_CASE("a named hex view target follows the name to a new build") {
     CHECK(t.addr == 0xA005 + 3);
 
     const SymbolTable none;
+    CHECK(t.resolved);
     CHECK_FALSE(resolveMemoryTarget(t, &none));
     CHECK(t.addr == 0xA005 + 3);  // stays where it was
+    CHECK_FALSE(t.resolved);      // and says so
+
+    // Renaming the variable loses the name; the old address is not passed off as the new variable.
+    MemoryTarget renamedTarget;
+    REQUIRE(parseMemoryTarget("hist+4", &g.symbols, renamedTarget, error));
+    std::string renamedSource = kGame;
+    for (size_t at = renamedSource.find("hist"); at != std::string::npos; at = renamedSource.find("hist", at)) {
+        renamedSource.replace(at, 4, "bins");
+    }
+    const cobble::AsmResult r2 = cobble::assembleSource(renamedSource);
+    INFO(test::joinErrors(r2));
+    REQUIRE(r2.ok);
+    const SymbolTable afterRename(r2.symbols, r2.labels, r2.ramBlocks);
+    CHECK_FALSE(resolveMemoryTarget(renamedTarget, &afterRename));
+    CHECK_FALSE(renamedTarget.resolved);
+    CHECK(renamedTarget.addr == 0xA005);
+
+    // When a build has the name again it is found again.
+    CHECK(resolveMemoryTarget(renamedTarget, &g.symbols));
+    CHECK(renamedTarget.resolved);
+    CHECK(renamedTarget.addr == 0xA005);
+
+    // A plain address is never lost.
+    MemoryTarget fixedAddr;
+    REQUIRE(parseMemoryTarget("$A123", nullptr, fixedAddr, error));
+    CHECK(resolveMemoryTarget(fixedAddr, &none));
+    CHECK(fixedAddr.resolved);
 }
 
 TEST_CASE("bytes are marked as changed between one stop and the next") {

@@ -146,7 +146,9 @@ values: one byte as hex and decimal, two as a word, an array as its row of bytes
 at 64 bytes; the rest is in the hex view). Click a name to show it in the hex view on the right. To
 look anywhere else, type a name, a name with an offset (`hist+4`, `SPRITES-2`) or an address (`$E400`)
 and press Enter, use the `<` `>` buttons, or scroll with the mouse wheel. A hex view set by name stays
-on the name when the source is rebuilt. When a write watch stops the game, the hex view jumps to the
+on the name when the source is rebuilt; if the build no longer has the name (you renamed or removed
+the variable), the view says `'hist+4' is gone`, greys the bytes and keeps showing the old address
+so nothing passes for the new variable, until you point it somewhere or the name comes back. When a write watch stops the game, the hex view jumps to the
 byte that was written. Bytes in orange changed since the game last stopped: the values at one stop
 compared with the values at the stop before, so after a watch stops the game you see what
 that stretch of running changed, and a single Step shows just what that instruction wrote. While the

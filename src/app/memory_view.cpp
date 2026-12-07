@@ -91,6 +91,7 @@ bool parseMemoryTarget(const std::string& rawText, const SymbolTable* symbols, M
 bool resolveMemoryTarget(MemoryTarget& target, const SymbolTable* symbols) {
     if (target.name.empty()) return true;
     const std::optional<uint16_t> base = symbols ? symbols->addressOf(target.name) : std::nullopt;
+    target.resolved = base.has_value();
     if (!base) return false;
     target.addr = uint16_t(*base + target.offset);
     return true;

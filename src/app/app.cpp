@@ -1142,6 +1142,7 @@ float App::memoryMinWidth() const {
 // Points the hex view at a name or address, and remembers it for the next build.
 void App::sendHexView(const MemoryTarget& target) {
     hexTarget_ = target;
+    hexTarget_.resolved = true;
     hexTargetSet_ = true;
     hexError_.clear();
 }
@@ -1200,6 +1201,8 @@ void App::drawMemoryWindow() {
     ImGui::SameLine();
     if (!hexError_.empty()) {
         ImGui::TextColored(kErrorColour, "%s", hexError_.c_str());
+    } else if (!hexTarget_.resolved) {
+        ImGui::TextColored(kWarnColour, "'%s' is gone", describeMemoryTarget(hexTarget_).c_str());
     } else if (!paused_) {
         ImGui::TextDisabled("running");
     } else if (marks_.count() > 0) {
@@ -1231,7 +1234,7 @@ void App::drawVariables(const SymbolTable* symbols, float width) {
     for (size_t i = 0; i < variables.size(); ++i) {
         const Variable& v = variables[i];
         ImGui::PushID(int(i));
-        const bool shown = !hexTarget_.name.empty() ? hexTarget_.name == v.name : false;
+        const bool shown = hexTarget_.resolved && !hexTarget_.name.empty() && hexTarget_.name == v.name;
         if (ImGui::Selectable(v.name.c_str(), shown, 0, ImVec2(valueX - ImGui::GetStyle().ItemSpacing.x, 0))) {
             sendHexView({v.name, 0, v.addr});
         }
@@ -1278,7 +1281,15 @@ void App::drawHexView() {
         }
     }
     const float line = ImGui::GetTextLineHeightWithSpacing();
-    const int rows = std::max(1, int(ImGui::GetContentRegionAvail().y / line));
+    int rows = std::max(1, int(ImGui::GetContentRegionAvail().y / line));
+    // A name the build no longer has: the bytes are whatever now sits at its old address, not the variable.
+    const bool stale = !hexTarget_.resolved;
+    if (stale) {
+        char old[16];
+        std::snprintf(old, sizeof old, "$%04X", hexTarget_.addr);
+        ImGui::TextColored(kWarnColour, "'%s' is gone: old address %s", describeMemoryTarget(hexTarget_).c_str(), old);
+        --rows;
+    }
     if (ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0) {
         const int step = ImGui::GetIO().MouseWheel > 0 ? -kHexBytesPerRow : kHexBytesPerRow;
         sendHexView({"", 0, uint16_t((hexTarget_.addr & ~0xF) + step)});
@@ -1300,7 +1311,10 @@ void App::drawHexView() {
             char text[8];
             std::snprintf(text, sizeof text, "%02X ", machine_.peek(a));
             ImGui::SameLine(0, 0);
-            ImGui::PushStyleColor(ImGuiCol_Text, marks_.changed(a) ? kChangedColour : a == hexTarget_.addr ? targetColour : normal);
+            ImGui::PushStyleColor(ImGuiCol_Text, stale                 ? dim
+                                                 : marks_.changed(a)   ? kChangedColour
+                                                 : a == hexTarget_.addr ? targetColour
+                                                                        : normal);
             ImGui::TextUnformatted(text);
             ImGui::PopStyleColor();
             if (ImGui::IsItemHovered()) {
